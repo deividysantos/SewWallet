@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cores do widget (identidade visual: linho, tinta, cobre, musgo, tijolo). Escuro em values-night. -->
+<resources>
+    <color name="widget_bg">#FFFFFBF4</color>
+    <color name="widget_border">#FFDDD2BF</color>
+    <color name="widget_stitch">#FFC3B59D</color>
+    <color name="widget_text">#FF1F2C38</color>
+    <color name="widget_muted">#FF5F5A50</color>
+    <color name="widget_due">#FFB8612A</color>
+    <color name="widget_overdue">#FFAE4029</color>
+    <color name="widget_ok">#FF3A7449</color>
+    <color name="widget_expense">#FFAE4029</color>
+    <color name="widget_income">#FF3A7449</color>
+    <!-- Splash (claro e escuro): o azul-tinta do ícone, igual ao da splash dentro do app. -->
+    <color name="splash_background">#FF1F2C38</color>
+</resources>

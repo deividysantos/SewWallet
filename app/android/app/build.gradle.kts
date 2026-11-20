@@ -42,3 +42,8 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Lembretes de vencimento e atualização do widget com o app fechado.
+    implementation("androidx.work:work-runtime:2.9.1")
+}

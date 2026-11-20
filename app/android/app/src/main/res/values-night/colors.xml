@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#FF1B2025</color>
+    <color name="widget_border">#FF343B42</color>
+    <color name="widget_stitch">#FF4A535C</color>
+    <color name="widget_text">#FFEDE5D6</color>
+    <color name="widget_muted">#FFA9A193</color>
+    <color name="widget_due">#FFE3A06A</color>
+    <color name="widget_overdue">#FFEE8D77</color>
+    <color name="widget_ok">#FF8CC69A</color>
+    <color name="widget_expense">#FFB5523A</color>
+    <color name="widget_income">#FF3F7E50</color>
+</resources>
