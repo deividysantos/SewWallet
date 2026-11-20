@@ -58,6 +58,8 @@ export async function generateRecurrence(db: Db, rec: Recurrence, until: DateStr
 
   const dates = occurrencesBetween(rec, generatedUntil, target);
   const today = todayFn();
+  const tagRows = await db.tag.findMany({ where: { recurrences: { some: { id: rec.id } } }, select: { id: true } });
+  const tags = tagRows.length ? { connect: tagRows } : undefined;
   for (const d of dates) {
     const created = await db.transaction.create({
       data: {
@@ -76,6 +78,7 @@ export async function generateRecurrence(db: Db, rec: Recurrence, until: DateStr
         cardId: card?.id ?? null,
         invoiceId: card ? await invoiceIdForPurchase(db, card, d) : null,
         recurrenceId: rec.id,
+        tags,
       },
     });
     if (rec.withCounterpart && !rec.isForecast && rec.type !== 'TRANSFER') {

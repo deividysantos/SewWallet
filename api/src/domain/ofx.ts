@@ -102,16 +102,21 @@ export interface ExistingItem {
   installmentTotal: number | null;
 }
 
-export type MatchReason = 'externalId' | 'amountDate' | 'installment';
+export type MatchReason = 'externalId' | 'amountDate' | 'installment' | 'nearDate';
+
+const dayDiff = (a: DateStr, b: DateStr) =>
+  Math.abs(new Date(`${a}T00:00:00Z`).getTime() - new Date(`${b}T00:00:00Z`).getTime()) / 86_400_000;
 
 /**
- * Concilia os lançamentos do arquivo com os da fatura. Cada lançamento existente casa no máximo uma vez.
- * Ordem: mesmo id da operação > mesmo valor e data > (parcelas) mesmo valor e número/total da parcela.
+ * Concilia os lançamentos do arquivo com os da fatura (ou da conta). Cada lançamento existente casa
+ * no máximo uma vez. Ordem: mesmo id da operação > mesmo valor e data > (parcelas) mesmo valor e
+ * número/total da parcela > (com `nearDays`) mesmo valor a até N dias, o mais perto primeiro.
  * O nome não importa.
  */
 export function matchEntries<T extends ExistingItem>(
   entries: OfxEntry[],
   existing: T[],
+  opts: { nearDays?: number } = {},
 ): Map<number, { item: T; reason: MatchReason }> {
   const used = new Set<string>();
   const out = new Map<number, { item: T; reason: MatchReason }>();
@@ -135,6 +140,19 @@ export function matchEntries<T extends ExistingItem>(
       x.installmentNumber === e.installment.number &&
       x.installmentTotal === e.installment.total,
   );
+  const near = opts.nearDays ?? 0;
+  if (near > 0) {
+    for (const e of pending()) {
+      const candidates = existing
+        .filter((x) => !used.has(x.id) && x.type === e.type && x.amount === e.amount && dayDiff(x.date, e.date) <= near)
+        .sort((a, b) => dayDiff(a.date, e.date) - dayDiff(b.date, e.date));
+      const x = candidates[0];
+      if (x) {
+        used.add(x.id);
+        out.set(e.index, { item: x, reason: 'nearDate' });
+      }
+    }
+  }
   return out;
 }
 

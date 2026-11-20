@@ -13,7 +13,7 @@ import {
 } from './counterpart';
 import { checkForecastLink } from './forecasts';
 import { invoiceIdForPurchase } from './invoices';
-import { ownedAccount, ownedCard, ownedCategory, ownedTransaction } from './owned';
+import { ownedAccount, ownedCard, ownedCategory, ownedTagIds, ownedTransaction } from './owned';
 import { generateRecurrence, horizon } from './recurrence';
 
 const txType = z.enum(['INCOME', 'EXPENSE', 'TRANSFER']);
@@ -38,6 +38,8 @@ export const createTxSchema = z
     forecastId: id.nullish(),
     /** Gera a contrapartida (tipo oposto, mesmo valor) ligada a cada lançamento criado. */
     counterpart: z.boolean().optional(),
+    /** Tags (todas as parcelas/ocorrências recebem as mesmas). */
+    tagIds: z.array(id).max(20).optional(),
     installments: z
       .object({
         total: z.number().int().min(2).max(360),
@@ -108,6 +110,8 @@ export function splitInstallments(total: number, n: number): number[] {
 export async function createTransaction(userId: string, input: CreateTxInput, today: DateStr) {
   const card = await checkRefs(userId, input);
   if (input.forecastId) await checkForecastLink(userId, input.forecastId, input.type);
+  const tagIds = await ownedTagIds(userId, input.tagIds ?? []);
+  const tags = tagIds.length ? { connect: tagIds.map((id) => ({ id })) } : undefined;
   const isForecast = input.isForecast ?? false;
   const forecastFields = {
     isForecast,
@@ -150,6 +154,7 @@ export async function createTransaction(userId: string, input: CreateTxInput, to
           generatedUntil: toDate(addDays(input.date, -1)),
           isForecast,
           withCounterpart: input.counterpart ?? false,
+          tags,
         },
       });
       await generateRecurrence(tx, rec, maxDate(horizon(today), input.date));
@@ -194,6 +199,7 @@ export async function createTransaction(userId: string, input: CreateTxInput, to
               installmentGroupId: groupId,
               installmentNumber: i + 1,
               installmentTotal: n,
+              tags,
             },
           }),
         );
@@ -214,6 +220,7 @@ export async function createTransaction(userId: string, input: CreateTxInput, to
           status,
           paidAt: status === 'PAID' && !card ? toDate(input.date) : null,
           invoiceId: card ? await invoiceIdForPurchase(tx, card, input.date) : null,
+          tags,
         },
       }),
     ];
@@ -237,6 +244,8 @@ export const updateTxSchema = z.object({
   forecastId: id.nullish(),
   /** Lançamento de origem: true gera a contrapartida (se ainda não tem); false exclui a que existe. */
   counterpart: z.boolean().optional(),
+  /** Substitui as tags (também nos outros do grupo, com scope future/all). */
+  tagIds: z.array(id).max(20).optional(),
 });
 export type UpdateTxInput = z.infer<typeof updateTxSchema>;
 
@@ -265,6 +274,10 @@ function groupWhere(t: Transaction, scope: Scope): Prisma.TransactionWhereInput 
 export async function updateTransaction(userId: string, txId: string, input: UpdateTxInput, scope: Scope, today: DateStr) {
   const current = await ownedTransaction(userId, txId);
   const where = groupWhere(current, scope);
+  const tagSet =
+    input.tagIds === undefined
+      ? undefined
+      : { set: (await ownedTagIds(userId, input.tagIds)).map((id) => ({ id })) };
 
   if (where) {
     if (input.categoryId) await checkRefs(userId, { type: current.type, categoryId: input.categoryId });
@@ -277,13 +290,17 @@ export async function updateTransaction(userId: string, txId: string, input: Upd
     await prisma.$transaction(async (tx) => {
       const affected = await tx.transaction.findMany({ where: { ...where, userId }, select: { id: true } });
       await tx.transaction.updateMany({ where: { ...where, userId }, data });
+      if (tagSet) {
+        // updateMany não mexe em relações: uma a uma.
+        for (const a of affected) await tx.transaction.update({ where: { id: a.id }, data: { tags: tagSet } });
+      }
       await syncGroupAmounts(
         tx,
         affected.map((a) => a.id),
         input.amount,
       );
       if (current.recurrenceId) {
-        await tx.recurrence.update({ where: { id: current.recurrenceId }, data });
+        await tx.recurrence.update({ where: { id: current.recurrenceId }, data: { ...data, tags: tagSet } });
       }
     });
     return ownedTransaction(userId, txId);
@@ -336,6 +353,7 @@ export async function updateTransaction(userId: string, txId: string, input: Upd
         cardId: merged.cardId,
         forecastId,
         forecastState,
+        tags: tagSet,
         // Só recalcula a fatura se mudou a data ou o cartão (preserva a fatura das parcelas).
         invoiceId: !card
           ? null

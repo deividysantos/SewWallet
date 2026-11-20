@@ -6,6 +6,7 @@ import { endOfMonth, today } from '../lib/dates';
 import { parse } from '../lib/http';
 import { expireForecasts } from '../services/forecasts';
 import { loadLedger } from '../services/ledger';
+import { importAccountOfx, importSchema, previewAccountOfx } from '../services/ofxImport';
 import { ownedAccount } from '../services/owned';
 
 export const accountsRouter = Router();
@@ -51,6 +52,19 @@ accountsRouter.put('/:id', async (req, res) => {
   await ownedAccount(req.userId, req.params.id);
   const body = parse(accountSchema.partial(), req.body);
   res.json(await prisma.account.update({ where: { id: req.params.id }, data: body }));
+});
+
+const ofxPreviewSchema = z.object({ ofx: z.string().min(1).max(900_000) });
+
+/** Prévia da importação de um extrato OFX da conta. */
+accountsRouter.post('/:id/ofx/preview', async (req, res) => {
+  const body = parse(ofxPreviewSchema, req.body);
+  res.json(await previewAccountOfx(req.userId, req.params.id, body.ofx));
+});
+
+accountsRouter.post('/:id/ofx/import', async (req, res) => {
+  const body = parse(importSchema, req.body);
+  res.status(201).json(await importAccountOfx(req.userId, req.params.id, body));
 });
 
 /** Exclui a conta e os lançamentos dela. Falha (409) se algum cartão paga a fatura por ela. */

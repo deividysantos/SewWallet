@@ -14,6 +14,8 @@ export interface TxView extends LedgerTx {
   description: string;
   paidAt: DateStr | null;
   notes: string | null;
+  /** Nome como veio da notificação/OFX. */
+  externalName: string | null;
   invoiceId: string | null;
   paysInvoiceId: string | null;
   installmentGroupId: string | null;
@@ -21,6 +23,7 @@ export interface TxView extends LedgerTx {
   installmentTotal: number | null;
   recurrenceId: string | null;
   category: { id: string; name: string; kind: string; color: string | null; icon: string | null } | null;
+  tags: { id: string; name: string; color: string | null }[];
   isForecast: boolean;
   forecastState: ForecastState | null;
   /** Previsão: valor previsto (em `amount` pode vir só o restante, na visão com previsões). */
@@ -80,7 +83,10 @@ export async function loadLedger(userId: string, today: DateStr): Promise<Ledger
     prisma.transaction.findMany({
       where: { userId },
       orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-      include: { category: { select: { id: true, name: true, kind: true, color: true, icon: true } } },
+      include: {
+        category: { select: { id: true, name: true, kind: true, color: true, icon: true } },
+        tags: { select: { id: true, name: true, color: true }, orderBy: { name: 'asc' } },
+      },
     }),
     prisma.invoice.findMany({ where: { card: { userId } }, orderBy: { refMonth: 'asc' } }),
   ]);
@@ -97,11 +103,13 @@ export async function loadLedger(userId: string, today: DateStr): Promise<Ledger
     paidAt: t.paidAt ? fromDate(t.paidAt) : null,
     description: t.description,
     notes: t.notes,
+    externalName: t.externalName,
     accountId: t.accountId,
     toAccountId: t.toAccountId,
     cardId: t.cardId,
     categoryId: t.categoryId,
     category: t.category,
+    tags: t.tags,
     invoiceId: t.invoiceId,
     paysInvoiceId: t.paysInvoiceId,
     installmentGroupId: t.installmentGroupId,

@@ -27,6 +27,21 @@ export async function ownedTransaction(userId: string, id: string, db: Db = pris
   return row;
 }
 
+export async function ownedTag(userId: string, id: string, db: Db = prisma) {
+  const row = await db.tag.findFirst({ where: { id, userId } });
+  if (!row) throw notFound('Tag');
+  return row;
+}
+
+/** Confere que todas as tags são do usuário; devolve os ids sem repetição. */
+export async function ownedTagIds(userId: string, ids: string[], db: Db = prisma): Promise<string[]> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const count = await db.tag.count({ where: { userId, id: { in: unique } } });
+  if (count !== unique.length) throw notFound('Tag');
+  return unique;
+}
+
 export async function ownedInvoice(userId: string, id: string, db: Db = prisma) {
   const row = await db.invoice.findFirst({ where: { id, card: { userId } }, include: { card: true } });
   if (!row) throw notFound('Fatura');

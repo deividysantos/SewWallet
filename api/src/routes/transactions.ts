@@ -32,6 +32,8 @@ const listQuery = z.object({
   accountIds: idList,
   cardIds: idList,
   categoryIds: idList,
+  /** Lançamentos com qualquer uma destas tags. */
+  tagIds: idList,
   type: z.enum(['INCOME', 'EXPENSE', 'TRANSFER']).optional(),
   status: z.enum(['PENDING', 'PAID']).optional(),
   search: z.string().max(100).optional(),
@@ -86,9 +88,11 @@ export function makeDto(ledger: Ledger) {
         date: t.date,
         paidAt: t.paidAt,
         notes: t.notes,
+        externalName: t.externalName,
         overdue: !t.isForecast && !t.cardId && t.status === 'PENDING' && t.date < ledger.today,
         affectsBalance: !t.cardId,
         category: t.category,
+        tags: t.tags,
         account: ref(accountById, t.accountId),
         toAccount: ref(accountById, t.toAccountId),
         card: ref(cardById, t.cardId),
@@ -155,6 +159,7 @@ transactionsRouter.get('/', async (req, res) => {
   const accFilter = q.accountIds ? new Set(q.accountIds) : null;
   const cardFilter = q.cardIds ? new Set(q.cardIds) : null;
   const catFilter = q.categoryIds ? new Set(q.categoryIds) : null;
+  const tagFilter = q.tagIds ? new Set(q.tagIds) : null;
   const search = q.search ? normalize(q.search) : null;
   const dto = makeDto(ledger);
 
@@ -170,7 +175,7 @@ transactionsRouter.get('/', async (req, res) => {
   const summary = { income: 0, expense: 0, cardExpense: 0 };
   const byPayment = q.cardDate === 'payment';
   // Agrupado: o cartão aparece só como fatura. Busca/categoria procuram compras, então voltam a listar as compras.
-  const grouped = q.cardDate === 'invoice' && !catFilter && !search;
+  const grouped = q.cardDate === 'invoice' && !catFilter && !tagFilter && !search;
   const invoiceById = new Map(ledger.invoices.map((i) => [i.id, i]));
   /** Dia em que o lançamento aparece na lista. */
   const listDate = (tx: TxView): DateStr => {
@@ -183,7 +188,7 @@ transactionsRouter.get('/', async (req, res) => {
   // Agrupado: a fatura aparece sempre no vencimento (aberta, fechada ou paga) e substitui os
   // lançamentos de pagamento na lista (os saldos continuam contando o pagamento na data real).
   const showInvoices =
-    !catFilter && !search && (!q.type || q.type === 'EXPENSE') && (grouped || q.status !== 'PAID');
+    !catFilter && !tagFilter && !search && (!q.type || q.type === 'EXPENSE') && (grouped || q.status !== 'PAID');
   const pushInvoices = () => {
     if (!showInvoices) return;
     for (const inv of ledger.invoices) {
@@ -220,6 +225,7 @@ transactionsRouter.get('/', async (req, res) => {
     const payAcc = tx.cardId ? dto.cardById.get(tx.cardId)?.paymentAccountId : null;
     if (!touchesAccounts([tx.accountId, tx.toAccountId, payAcc])) continue;
     if (catFilter && !(tx.categoryId && catFilter.has(tx.categoryId))) continue;
+    if (tagFilter && !tx.tags.some((g) => tagFilter.has(g.id))) continue;
     if (q.type && tx.type !== q.type) continue;
     if (q.status && tx.status !== q.status) continue;
     if (search && !normalize(tx.description).includes(search)) continue;

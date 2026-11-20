@@ -62,6 +62,57 @@ model User {
   recurrences   Recurrence[]
   reportFilters ReportFilter[]
   suggestions   Suggestion[]
+  tags          Tag[]
+  budgets       Budget[]
+  merchantAliases MerchantAlias[]
+}
+
+/// Nome escolhido pelo usuário para um estabelecimento que chega com nome estranho
+/// na notificação do banco ou no OFX (ex.: "PAG*JOSEDASILVA" → "Padaria do Zé").
+model MerchantAlias {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Nome como chega, normalizado (maiúsculas, sem acento/pontuação, sem "parcela x/y").
+  key       String
+  /// Um exemplo do nome como chegou, para mostrar.
+  rawName   String
+  /// Nome a usar no lançamento.
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, key])
+}
+
+/// Marcador livre que atravessa categorias (ex.: "viagem", "reforma").
+model Tag {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  color     String?
+  createdAt DateTime @default(now())
+
+  transactions Transaction[]
+  recurrences  Recurrence[]
+
+  @@unique([userId, name])
+}
+
+/// Orçamento mensal de uma categoria de despesa (o mesmo valor todo mês).
+model Budget {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  categoryId String   @unique
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  /// Centavos por mês.
+  amount     Int
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
 }
 
 /// O que aconteceu com uma notificação de banco lida no celular.
@@ -166,6 +217,7 @@ model Category {
   createdAt DateTime     @default(now())
 
   transactions Transaction[]
+  budget       Budget?
 
   @@index([userId])
 }
@@ -236,6 +288,8 @@ model Recurrence {
   createdAt      DateTime        @default(now())
 
   transactions Transaction[]
+  /// Tags copiadas para cada ocorrência gerada.
+  tags         Tag[]
 
   @@index([userId])
 }
@@ -295,6 +349,8 @@ model Transaction {
   counterpartOfId String?      @unique
   counterpartOf   Transaction? @relation("Counterpart", fields: [counterpartOfId], references: [id], onDelete: Cascade)
   counterpart     Transaction? @relation("Counterpart")
+
+  tags Tag[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

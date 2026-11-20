@@ -12,7 +12,9 @@ import {
 } from '../domain/notifications';
 import { AiError, chatJson } from '../lib/ai';
 import { fromDate, toDate, type DateStr } from '../lib/dates';
-import { HttpError, notFound } from '../lib/http';
+import { HttpError, id, notFound } from '../lib/http';
+import { merchantAliases } from './merchants';
+import { createTransaction, deleteTransaction } from './transactions';
 
 export const notificationSchema = z.object({
   /** Pacote do app que gerou a notificação (ex.: com.nu.production). */
@@ -125,13 +127,15 @@ export async function processSuggestion(s: Suggestion, today: DateStr): Promise<
     return prisma.suggestion.update({ where: { id: s.id }, data: { status: 'ERROR', reason: reason.slice(0, 500) } });
   }
 
+  // Estabelecimento com nome escolhido pelo usuário: usa esse nome.
+  const alias = (await merchantAliases(s.userId))(parsed.merchant);
   const fields = {
     type: parsed.type,
     channel: parsed.channel,
     amount: parsed.amount,
     date: parsed.date ? toDate(parsed.date) : null,
     merchant: parsed.merchant,
-    description: parsed.description,
+    description: alias ?? parsed.description,
     accountId: parsed.accountId,
     cardId: parsed.cardId,
     categoryId: parsed.categoryId,
@@ -198,7 +202,63 @@ export async function acceptSuggestion(userId: string, id: string, transactionId
     const t = await prisma.transaction.findFirst({ where: { id: transactionId, userId } });
     if (!t) throw notFound('Lançamento');
   }
+  return markAccepted(s, transactionId);
+}
+
+/** Marca como aceita e guarda no lançamento o nome como veio (para vincular nomes depois). */
+async function markAccepted(s: Suggestion, transactionId: string | null) {
+  if (transactionId && s.merchant) {
+    await prisma.transaction.updateMany({
+      where: { id: transactionId, externalName: null },
+      data: { externalName: s.merchant.slice(0, 200) },
+    });
+  }
   return prisma.suggestion.update({ where: { id: s.id }, data: { status: 'ACCEPTED', transactionId, reason: null } });
+}
+
+export const confirmSchema = z
+  .object({
+    /** Onde lançar: conta OU cartão (o app mostra e manda o que vai usar). */
+    accountId: id.nullish(),
+    cardId: id.nullish(),
+  })
+  .refine((v) => !!v.accountId !== !!v.cardId, { message: 'Informe uma conta OU um cartão' });
+
+/**
+ * Aceite com um toque: cria o lançamento com o que a IA entendeu (descrição, valor, data,
+ * categoria, parcelas no cartão) e marca a sugestão como aceita.
+ */
+export async function confirmSuggestion(userId: string, sid: string, input: z.infer<typeof confirmSchema>, today: DateStr) {
+  const s = await ownedSuggestion(userId, sid);
+  if (s.status !== 'PENDING') throw new HttpError(400, 'Esta sugestão já foi resolvida');
+  if (!s.amount || s.amount <= 0 || (s.type !== 'EXPENSE' && s.type !== 'INCOME')) {
+    throw new HttpError(400, 'Faltam dados na sugestão: use Editar');
+  }
+  const description = (s.description ?? s.merchant ?? s.title ?? 'Lançamento').slice(0, 200);
+  const date = s.date ? fromDate(s.date) : localDate(s.postedAt.toISOString());
+  let categoryId: string | null = null;
+  if (s.categoryId) {
+    const cat = await prisma.category.findFirst({ where: { id: s.categoryId, userId } });
+    if (cat?.kind === s.type) categoryId = cat.id;
+  }
+  const onCard = !!input.cardId;
+  const created = await createTransaction(
+    userId,
+    {
+      type: s.type,
+      description,
+      amount: s.amount,
+      date,
+      categoryId,
+      accountId: onCard ? null : input.accountId,
+      cardId: onCard ? input.cardId : null,
+      ...(onCard && s.installments && s.installments >= 2
+        ? { installments: { total: s.installments, amountIs: 'total' as const } }
+        : {}),
+    },
+    today,
+  );
+  return markAccepted(s, created[0]?.id ?? null);
 }
 
 export async function dismissSuggestion(userId: string, id: string) {
@@ -212,6 +272,17 @@ export async function dismissSuggestion(userId: string, id: string) {
  */
 export async function undoSuggestion(userId: string, id: string) {
   const s = await ownedSuggestion(userId, id);
+  if (s.status === 'ACCEPTED') {
+    // Aceita por engano: exclui o lançamento criado (todas as parcelas) e volta para as sugestões.
+    if (s.transactionId) {
+      const t = await prisma.transaction.findFirst({ where: { id: s.transactionId, userId } });
+      if (t) await deleteTransaction(userId, t.id, t.installmentGroupId ? 'all' : 'one');
+    }
+    return prisma.suggestion.update({
+      where: { id: s.id },
+      data: { status: 'PENDING', transactionId: null, reason: null },
+    });
+  }
   if (s.status !== 'AUTO_PAID' && s.status !== 'ALREADY_EXISTS' && s.status !== 'IGNORED' && s.status !== 'DISMISSED') {
     throw new HttpError(400, 'Só dá para desfazer o que foi feito automaticamente, ignorado ou descartado');
   }

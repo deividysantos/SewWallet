@@ -8,9 +8,13 @@ import { authRouter } from './routes/auth';
 import { cardsRouter } from './routes/cards';
 import { categoriesRouter } from './routes/categories';
 import { invoicesRouter } from './routes/invoices';
+import { merchantsRouter } from './routes/merchants';
 import { reportFiltersRouter } from './routes/reportFilters';
 import { reportsRouter } from './routes/reports';
+import { budgetsRouter } from './routes/budgets';
+import { remindersRouter } from './routes/reminders';
 import { suggestionsRouter } from './routes/suggestions';
+import { tagsRouter } from './routes/tags';
 import { transactionsRouter } from './routes/transactions';
 
 export function createApp() {
@@ -32,6 +36,10 @@ export function createApp() {
   app.use('/reports', requireAuth, reportsRouter);
   app.use('/report-filters', requireAuth, reportFiltersRouter);
   app.use('/suggestions', requireAuth, suggestionsRouter);
+  app.use('/tags', requireAuth, tagsRouter);
+  app.use('/merchant-aliases', requireAuth, merchantsRouter);
+  app.use('/budgets', requireAuth, budgetsRouter);
+  app.use('/reminders', requireAuth, remindersRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Rota não encontrada' });

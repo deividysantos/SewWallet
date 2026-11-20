@@ -7,6 +7,8 @@ import { addDays, fromDate, today, toDate } from '../lib/dates';
 import { id, parse } from '../lib/http';
 import {
   acceptSuggestion,
+  confirmSchema,
+  confirmSuggestion,
   dismissSuggestion,
   ingestNotification,
   notificationSchema,
@@ -87,6 +89,12 @@ suggestionsRouter.get('/count', async (req, res) => {
 suggestionsRouter.post('/:id/accept', async (req, res) => {
   const { transactionId } = parse(z.object({ transactionId: id.nullish() }), req.body ?? {});
   res.json((await toDto([await acceptSuggestion(req.userId, req.params.id, transactionId ?? null)]))[0]);
+});
+
+/** Aceitar com um toque: cria o lançamento com os dados da sugestão. */
+suggestionsRouter.post('/:id/confirm', async (req, res) => {
+  const body = parse(confirmSchema, req.body ?? {});
+  res.json((await toDto([await confirmSuggestion(req.userId, req.params.id, body, today())]))[0]);
 });
 
 suggestionsRouter.post('/:id/dismiss', async (req, res) => {

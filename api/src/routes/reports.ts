@@ -23,6 +23,7 @@ import {
   reportDate,
   type CategoryTx,
 } from '../domain/categories';
+import { budgetHistory, buildBudgetSummary } from '../domain/budgets';
 import { forecastsParam, refreshLedger } from '../services/forecasts';
 import { initialBalanceOf, ledgerView, loadLedger, type Ledger, type TxView } from '../services/ledger';
 import { makeDto } from './transactions';
@@ -324,6 +325,8 @@ reportsRouter.get('/dashboard', async (req, res) => {
   );
 
   const top = (r: ReturnType<typeof report>) => r.categories.filter((c) => c.total > 0).slice(0, 5);
+  const budgetRows = await prisma.budget.findMany({ where: { userId: req.userId } });
+  const budgets = buildBudgetSummary({ txs, budgets: budgetRows, categories, month: from, today: t });
   res.json({
     from,
     to,
@@ -347,7 +350,109 @@ reportsRouter.get('/dashboard', async (req, res) => {
       INCOME: counterpartTotals(counterpartsOfMonth.filter((x) => x.type === 'INCOME')),
       EXPENSE: counterpartTotals(counterpartsOfMonth.filter((x) => x.type === 'EXPENSE')),
     },
+    budgets: { elapsed: budgets.elapsed, totals: budgets.totals, items: budgets.items },
   });
+});
+
+const budgetQuery = z.object({
+  /** Qualquer dia do mês (AAAA-MM-DD); padrão: mês atual. */
+  month: dateStr.optional(),
+  accountIds: idList,
+  forecasts: forecastsParam,
+  /** Padrão false: compras para outros (com contrapartida) não gastam o orçamento. */
+  counterparts: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+});
+
+/**
+ * Orçamentos do mês: orçado × gasto (previsto e realizado) por categoria, o ritmo do mês
+ * (quanto deveria ter sido gasto até hoje), 6 meses de histórico e o gasto fora do orçamento.
+ */
+reportsRouter.get('/budgets', async (req, res) => {
+  const q = parse(budgetQuery, req.query);
+  const t = today();
+  const from = startOfMonth(q.month ?? t);
+  const to = endOfMonth(from);
+  await refreshLedger(req.userId, t, to);
+  const ledger = await loadLedger(req.userId, t);
+  const accFilter = q.accountIds ? new Set(q.accountIds) : null;
+  const cardById = new Map(ledger.cards.map((c) => [c.id, c]));
+  const inFilter = (id: string | null | undefined) => !!id && (!accFilter || accFilter.has(id));
+  const touches = (x: TxView) =>
+    !accFilter || inFilter(x.accountId) || (!!x.cardId && inFilter(cardById.get(x.cardId)?.paymentAccountId));
+  const pairs = q.counterparts ? new Set<string>() : counterpartPairIds(ledger.txs);
+  const view = ledgerView(ledger, q.forecasts);
+  const txs = categoryTxs(
+    ledger,
+    view.txs.filter((x) => touches(x) && !pairs.has(x.id)),
+  );
+  const [categoryRows, budgetRows] = await Promise.all([
+    prisma.category.findMany({ where: { userId: req.userId } }),
+    prisma.budget.findMany({ where: { userId: req.userId } }),
+  ]);
+  const categories = new Map(categoryRows.map((c) => [c.id, c]));
+  const summary = buildBudgetSummary({ txs, budgets: budgetRows, categories, month: from, today: t });
+  const history = budgetHistory(
+    txs,
+    summary.items.map((i) => i.categoryId),
+    from,
+    6,
+    t,
+  );
+
+  res.json({
+    ...summary,
+    today: t,
+    history: history.map((h) => ({ month: h.month, total: h.total, budget: summary.totals.budget })),
+    items: summary.items.map((i) => ({
+      ...i,
+      history: history.map((h) => ({ month: h.month, total: h.byCategory[i.categoryId] ?? 0 })),
+    })),
+  });
+});
+
+const tagReportQuery = z.object({
+  from: dateStr.optional(),
+  to: dateStr.optional(),
+  forecasts: forecastsParam,
+});
+
+/**
+ * Por tag: despesas e receitas no intervalo (padrão: mês atual). Compras no cartão pela data
+ * da compra, estornos abatem; transferências e pagamentos de fatura não entram.
+ */
+reportsRouter.get('/tags', async (req, res) => {
+  const q = parse(tagReportQuery, req.query);
+  const t = today();
+  const [from, to] = categoryWindow(q, t);
+  await refreshLedger(req.userId, t, to);
+  const ledger = await loadLedger(req.userId, t);
+  const tags = await prisma.tag.findMany({ where: { userId: req.userId }, orderBy: { name: 'asc' } });
+  const view = ledgerView(ledger, q.forecasts).txs;
+  const cats = categoryTxs(ledger, view);
+  const byId = new Map(view.map((x) => [x.id, x]));
+  const base = { cardDate: 'purchase' as const, basis: 'projected' as const, today: t };
+
+  const rows = tags.map((tag) => {
+    let expense = 0;
+    let income = 0;
+    let count = 0;
+    for (const c of cats) {
+      if (c.date < from || c.date > to) continue;
+      if (!byId.get(c.id)?.tags.some((g) => g.id === tag.id)) continue;
+      const e = categoryAmount(c, { ...base, kind: 'EXPENSE' });
+      const i = categoryAmount(c, { ...base, kind: 'INCOME' });
+      if (e === null && i === null) continue;
+      expense += e ?? 0;
+      income += i ?? 0;
+      count++;
+    }
+    return { id: tag.id, name: tag.name, color: tag.color, expense, income, net: income - expense, count };
+  });
+  rows.sort((a, b) => b.expense - a.expense || b.income - a.income || a.name.localeCompare(b.name));
+  res.json({ from, to, tags: rows });
 });
 
 const counterpartQuery = z.object({
