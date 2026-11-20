@@ -40,7 +40,14 @@ class MoneyField extends StatelessWidget {
     this.validator,
     this.style,
     this.onChanged,
+    this.textAlign = TextAlign.start,
+    this.decoration,
   });
+
+  final TextAlign textAlign;
+
+  /// Substitui a decoração padrão (o rótulo, o "R$" e o +/− continuam).
+  final InputDecoration? decoration;
 
   final TextEditingController controller;
   final String label;
@@ -60,7 +67,8 @@ class MoneyField extends StatelessWidget {
       keyboardType: TextInputType.number,
       inputFormatters: [_CentsFormatter()],
       style: style,
-      decoration: InputDecoration(
+      textAlign: textAlign,
+      decoration: (decoration ?? const InputDecoration()).copyWith(
         labelText: label,
         hintText: '0,00',
         prefixText: negative ? '− R\$ ' : 'R\$ ',

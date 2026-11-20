@@ -4,11 +4,14 @@ import 'package:provider/provider.dart';
 import '../models/ledger.dart';
 import '../state/catalog.dart';
 import '../state/session.dart';
+import '../theme.dart';
 import '../util/format.dart';
 import '../util/invoice.dart';
 import '../widgets/category_dropdown.dart';
 import '../widgets/common.dart';
+import '../widgets/merchant_alias.dart';
 import '../widgets/money_field.dart';
+import '../widgets/tag_picker.dart';
 
 enum _Repeat { none, installments, fixed }
 
@@ -83,6 +86,7 @@ class _TransactionFormState extends State<TransactionForm> {
   String? _toAccountId;
   String? _cardId;
   String? _categoryId;
+  Set<String> _tagIds = {};
   bool _paid = true;
   bool _paidTouched = false;
 
@@ -92,6 +96,9 @@ class _TransactionFormState extends State<TransactionForm> {
   DateTime? _endDate;
 
   bool _saving = false;
+
+  /// Nome com que o formulário abriu: se o usuário trocar, pergunta se deve lembrar (vínculo).
+  String _initialDescription = '';
 
   /// É uma previsão (valor estimado).
   bool _isForecast = false;
@@ -140,6 +147,7 @@ class _TransactionFormState extends State<TransactionForm> {
       _toAccountId = e.toAccount?.id;
       _cardId = e.card?.id;
       _categoryId = e.category?.id;
+      _tagIds = {for (final t in e.tags) t.id};
       _paid = e.paid;
       _paidTouched = true;
       _isForecast = e.isForecast;
@@ -185,6 +193,7 @@ class _TransactionFormState extends State<TransactionForm> {
         }
       }
     }
+    _initialDescription = _description.text.trim();
     if (_forecastId != null && _forecast == null) _loadLinkedForecast();
   }
 
@@ -306,7 +315,11 @@ class _TransactionFormState extends State<TransactionForm> {
         if (!deleting)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text('Data, conta/cartão e status só mudam em "Só este".', style: Theme.of(ctx).textTheme.bodySmall),
+            child: Text(
+              'Data, conta/cartão e status só mudam em "Só este". Descrição, valor, categoria, '
+              'tags e observação valem para os escolhidos.',
+              style: Theme.of(ctx).textTheme.bodySmall,
+            ),
           ),
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'one'), child: const Text('Só este')),
         SimpleDialogOption(onPressed: () => Navigator.pop(ctx, 'future'), child: const Text('Este e os próximos')),
@@ -320,6 +333,7 @@ class _TransactionFormState extends State<TransactionForm> {
     'amount': cents,
     'date': apiDate(_date),
     'notes': _notes.text.trim().isEmpty ? null : _notes.text.trim(),
+    'tagIds': _tagIds.toList(),
     if (_type != TxType.transfer) 'categoryId': _categoryId,
     if (_type == TxType.transfer) ...{
       'accountId': _accountId,
@@ -360,6 +374,7 @@ class _TransactionFormState extends State<TransactionForm> {
                 'description': _description.text.trim(),
                 'amount': cents,
                 'notes': _notes.text.trim().isEmpty ? null : _notes.text.trim(),
+                'tagIds': _tagIds.toList(),
                 if (_type != TxType.transfer) 'categoryId': _categoryId,
               };
         await api.put('/transactions/${_existing!.id}', body, query: {'scope': scope});
@@ -397,6 +412,14 @@ class _TransactionFormState extends State<TransactionForm> {
       await catalog.refresh();
       if (!mounted) return;
       if (message != null) showSnack(context, message);
+      // Trocou o nome de algo que veio do banco (notificação/OFX): lembrar para as próximas?
+      final raw = widget.suggestion?.merchant ?? _existing?.externalName;
+      final name = _description.text.trim();
+      if (raw != null && name != _initialDescription && aliasWorthAsking(raw, name)) {
+        setState(() => _saving = false); // já salvou: sem "salvando" atrás da pergunta
+        await offerMerchantAlias(context, rawName: raw, name: name);
+        if (!mounted) return;
+      }
       Navigator.pop(context, true);
     } catch (e) {
       if (mounted) showSnack(context, e.toString());
@@ -457,12 +480,26 @@ class _TransactionFormState extends State<TransactionForm> {
       );
     }
 
-    final accountItems = [
-      for (final a in accounts) DropdownMenuItem(value: a.id, child: Text(a.name)),
-      // Mantém visível uma conta arquivada já usada no lançamento.
+    final colors = FinanceColors.of(context);
+    final scheme = theme.colorScheme;
+    final typeColor = switch (_type) {
+      TxType.expense => colors.expense,
+      TxType.income => colors.income,
+      TxType.transfer => scheme.tertiary,
+    };
+
+    // Mantém visível uma conta arquivada já usada no lançamento.
+    final accountOptions = [
+      for (final a in accounts) _Option(a.id, a.name, hexColor(a.color), Icons.account_balance_outlined),
       if (_accountId != null && accounts.every((a) => a.id != _accountId))
-        DropdownMenuItem(value: _accountId, child: Text(catalog.account(_accountId)?.name ?? 'Conta')),
+        _Option(
+          _accountId!,
+          catalog.account(_accountId)?.name ?? 'Conta',
+          hexColor(catalog.account(_accountId)?.color),
+          Icons.inventory_2_outlined,
+        ),
     ];
+    final cardOptions = [for (final c in catalog.cards) _Option(c.id, c.name, hexColor(c.color), Icons.credit_card)];
 
     return Scaffold(
       appBar: AppBar(
@@ -486,207 +523,353 @@ class _TransactionFormState extends State<TransactionForm> {
       ),
       body: Form(
         key: _form,
-        // Column (não ListView): todos os campos ficam montados, então a validação vale até
-        // para os que rolaram para fora da tela.
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Column(
+          children: [
+            Expanded(
+              // Column (não ListView): todos os campos ficam montados, então a validação vale até
+              // para os que rolaram para fora da tela.
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _amountHero(theme, typeColor),
+                    _Section(
+                      title: 'Detalhes',
+                      icon: Icons.edit_note,
+                      children: [
+                        TextFormField(
+                          controller: _description,
+                          decoration: const InputDecoration(labelText: 'Descrição', prefixIcon: Icon(Icons.short_text)),
+                          textCapitalization: TextCapitalization.sentences,
+                          validator: (v) => (v ?? '').trim().isEmpty ? 'Informe uma descrição' : null,
+                        ),
+                        if (_type != TxType.transfer) ...[
+                          const SizedBox(height: 12),
+                          CategoryDropdown(
+                            income: _type == TxType.income,
+                            value: _categoryId,
+                            onChanged: (v) => setState(() => _categoryId = v),
+                          ),
+                        ],
+                      ],
+                    ),
+                    _Section(
+                      title: _type == TxType.transfer
+                          ? 'Entre contas'
+                          : _onCard
+                          ? 'Cartão'
+                          : 'Conta',
+                      icon: _onCard ? Icons.credit_card : Icons.account_balance_outlined,
+                      children: [
+                        if (_type == TxType.transfer) ...[
+                          _OptionPicker(
+                            key: const ValueKey('from'),
+                            label: 'De (conta de origem)',
+                            options: accountOptions,
+                            value: _accountId,
+                            onChanged: (v) => setState(() => _accountId = v),
+                            validator: (v) => v == null ? 'Escolha a conta' : null,
+                          ),
+                          const SizedBox(height: 12),
+                          _OptionPicker(
+                            key: const ValueKey('to'),
+                            label: 'Para (conta de destino)',
+                            options: [
+                              for (final o in accountOptions)
+                                if (o.id != _accountId) o,
+                            ],
+                            value: _toAccountId == _accountId ? null : _toAccountId,
+                            onChanged: (v) => setState(() => _toAccountId = v),
+                            validator: (v) => v == null || v == _accountId ? 'Escolha a conta de destino' : null,
+                          ),
+                        ] else if (_onCard)
+                          _OptionPicker(
+                            key: const ValueKey('card'),
+                            options: cardOptions,
+                            value: _cardId,
+                            onChanged: (v) => setState(() => _cardId = v),
+                            validator: (v) => v == null ? 'Escolha o cartão' : null,
+                            helper: card == null
+                                ? null
+                                : 'Entra na fatura que vence em ${shortDate(invoiceDueFor(_date, card))}',
+                          )
+                        else
+                          _OptionPicker(
+                            key: const ValueKey('account'),
+                            options: accountOptions,
+                            value: _accountId,
+                            onChanged: (v) => setState(() => _accountId = v),
+                            validator: (v) => v == null ? 'Escolha a conta' : null,
+                          ),
+                      ],
+                    ),
+                    _Section(
+                      title: 'Situação',
+                      icon: Icons.task_alt,
+                      children: [
+                        if (!_onCard && !_isForecast)
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            secondary: Icon(
+                              _paid ? Icons.check_circle : Icons.radio_button_unchecked,
+                              color: _paid ? colors.income : scheme.outline,
+                            ),
+                            value: _paid,
+                            onChanged: (v) => setState(() {
+                              _paid = v;
+                              _paidTouched = true;
+                            }),
+                            title: Text(switch (_type) {
+                              TxType.income => 'Recebido',
+                              TxType.expense => 'Pago',
+                              TxType.transfer => 'Realizada',
+                            }),
+                            subtitle: Text(
+                              _repeat == _Repeat.none
+                                  ? 'Desligado = pendente (entra só no saldo previsto)'
+                                  : 'Vale para as ocorrências até hoje; as futuras ficam pendentes',
+                            ),
+                          ),
+                        if (_type != TxType.transfer)
+                          SwitchListTile(
+                            key: const ValueKey('forecastSwitch'),
+                            contentPadding: EdgeInsets.zero,
+                            secondary: Icon(Icons.insights_outlined, color: _isForecast ? scheme.tertiary : null),
+                            value: _isForecast,
+                            onChanged: _isEdit || widget.abate != null
+                                ? null
+                                : (v) => setState(() {
+                                    _isForecast = v;
+                                    if (v) {
+                                      if (_repeat == _Repeat.installments) _repeat = _Repeat.none;
+                                      _forecast = null;
+                                      _forecastId = null;
+                                    }
+                                  }),
+                            title: const Text('É uma previsão'),
+                            subtitle: Text(
+                              _isForecast
+                                  ? 'Valor estimado até a data. Os lançamentos reais abatem dele; '
+                                        'se a data passar, a previsão expira'
+                                  : 'Desligado = lançamento real',
+                            ),
+                          ),
+                        if (_canCounterpart) _counterpartTile(catalog),
+                        if (_canAbate) _abateTile(theme),
+                        if (_existing?.isCounterpart ?? false) _counterpartInfo(),
+                        if (_isForecast && _isEdit && _existing!.forecast != null)
+                          _forecastInfo(theme, _existing!.forecast!),
+                      ],
+                    ),
+                    if (!_isEdit)
+                      _Section(
+                        title: 'Repetição',
+                        icon: Icons.repeat,
+                        children: [
+                          SegmentedButton<_Repeat>(
+                            segments: [
+                              const ButtonSegment(value: _Repeat.none, label: Text('Não repete')),
+                              ButtonSegment(
+                                value: _Repeat.installments,
+                                label: const Text('Parcelado'),
+                                enabled: !_isForecast,
+                              ),
+                              const ButtonSegment(value: _Repeat.fixed, label: Text('Fixo')),
+                            ],
+                            selected: {_repeat},
+                            onSelectionChanged: (s) => setState(() {
+                              _repeat = s.first;
+                              if (_repeat != _Repeat.none) {
+                                _forecast = null;
+                                _forecastId = null;
+                              }
+                            }),
+                            showSelectedIcon: false,
+                          ),
+                          if (_repeat == _Repeat.installments) ..._installmentFields(theme),
+                          if (_repeat == _Repeat.fixed) ..._fixedFields(theme),
+                        ],
+                      ),
+                    if (_isEdit && _isGrouped)
+                      _Section(
+                        title: 'Repetição',
+                        icon: _existing!.isFixed ? Icons.repeat : Icons.view_week_outlined,
+                        children: [
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              _existing!.isFixed
+                                  ? 'Lançamento fixo'
+                                  : 'Parcela ${_existing!.installmentNumber}/${_existing!.installmentTotal}',
+                            ),
+                            subtitle: const Text(
+                              'Ao salvar ou excluir, você escolhe se vale só para este ou também para os outros.',
+                            ),
+                          ),
+                        ],
+                      ),
+                    _Section(
+                      title: 'Mais',
+                      icon: Icons.sell_outlined,
+                      children: [
+                        TagPicker(selected: _tagIds, onChanged: (s) => setState(() => _tagIds = s)),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _notes,
+                          decoration: const InputDecoration(
+                            labelText: 'Observação (opcional)',
+                            prefixIcon: Icon(Icons.notes),
+                          ),
+                          maxLines: 3,
+                          minLines: 1,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // Fica sempre à vista, acima do teclado.
+            Material(
+              color: theme.colorScheme.surface,
+              elevation: 6,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Row(
+                    children: [
+                      Expanded(child: _saveSummary(theme, typeColor)),
+                      const SizedBox(width: 12),
+                      FilledButton.icon(
+                        onPressed: _saving ? null : _save,
+                        style: FilledButton.styleFrom(minimumSize: const Size(140, 48)),
+                        icon: _saving
+                            ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.check),
+                        label: const Text('Salvar'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Topo do formulário: tipo (quando dá para escolher), valor em destaque e data.
+  Widget _amountHero(ThemeData theme, Color typeColor) {
+    final typeIcon = switch (_type) {
+      TxType.expense => Icons.arrow_downward,
+      TxType.income => Icons.arrow_upward,
+      TxType.transfer => Icons.swap_horiz,
+    };
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 4),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: typeColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: typeColor.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // O tipo vem do botão "+"; a escolha só aparece quando o formulário abre sem ele
+          // (ex.: "Nova previsão"), e sem transferência e cartão.
+          if (_chooseType) ...[
+            SegmentedButton<TxType>(
+              segments: const [
+                ButtonSegment(value: TxType.expense, label: Text('Despesa'), icon: Icon(Icons.arrow_downward)),
+                ButtonSegment(value: TxType.income, label: Text('Receita'), icon: Icon(Icons.arrow_upward)),
+              ],
+              selected: {_type},
+              onSelectionChanged: (s) => _setType(s.first),
+              showSelectedIcon: false,
+            ),
+            const SizedBox(height: 12),
+          ],
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // O tipo vem do botão "+"; a escolha só aparece quando o formulário abre sem ele
-              // (ex.: "Nova previsão"), e sem transferência e cartão.
-              if (_chooseType)
-                SegmentedButton<TxType>(
-                  segments: const [
-                    ButtonSegment(value: TxType.expense, label: Text('Despesa'), icon: Icon(Icons.arrow_downward)),
-                    ButtonSegment(value: TxType.income, label: Text('Receita'), icon: Icon(Icons.arrow_upward)),
-                  ],
-                  selected: {_type},
-                  onSelectionChanged: (s) => _setType(s.first),
-                  showSelectedIcon: false,
+              CircleAvatar(
+                radius: 20,
+                backgroundColor: typeColor.withValues(alpha: 0.16),
+                child: Icon(
+                  _isForecast ? Icons.insights_outlined : (_onCard ? Icons.credit_card : typeIcon),
+                  color: typeColor,
                 ),
-              if (_type != TxType.transfer)
-                SwitchListTile(
-                  key: const ValueKey('forecastSwitch'),
-                  contentPadding: EdgeInsets.zero,
-                  secondary: const Icon(Icons.insights_outlined),
-                  value: _isForecast,
-                  onChanged: _isEdit || widget.abate != null
-                      ? null
-                      : (v) => setState(() {
-                          _isForecast = v;
-                          if (v) {
-                            if (_repeat == _Repeat.installments) _repeat = _Repeat.none;
-                            _forecast = null;
-                            _forecastId = null;
-                          }
-                        }),
-                  title: const Text('É uma previsão'),
-                  subtitle: Text(
-                    _isForecast
-                        ? 'Valor estimado até a data. Os lançamentos reais abatem dele; '
-                              'se a data passar, a previsão expira'
-                        : 'Desligado = lançamento real',
-                  ),
-                ),
-              const SizedBox(height: 8),
-              MoneyField(
-                controller: _amount,
-                label: _isForecast
-                    ? 'Valor previsto'
-                    : _repeat == _Repeat.installments && _installmentIsTotal
-                    ? 'Valor total'
-                    : 'Valor',
-                autofocus: !_isEdit,
-                style: theme.textTheme.headlineSmall,
-                validator: (c) => c <= 0 ? 'Informe o valor' : null,
-                onChanged: (_) => setState(() {}),
               ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _description,
-                decoration: const InputDecoration(labelText: 'Descrição'),
-                textCapitalization: TextCapitalization.sentences,
-                validator: (v) => (v ?? '').trim().isEmpty ? 'Informe uma descrição' : null,
-              ),
-              const SizedBox(height: 16),
-              _DateRow(date: _date, today: _today, onPick: () => _pickDate(), onSelect: _setDate),
-              const SizedBox(height: 16),
-              if (_type == TxType.transfer) ...[
-                DropdownButtonFormField<String>(
-                  key: const ValueKey('from'),
-                  initialValue: _accountId,
-                  items: accountItems,
-                  decoration: const InputDecoration(labelText: 'De (conta de origem)'),
-                  onChanged: (v) => setState(() => _accountId = v),
-                  validator: (v) => v == null ? 'Escolha a conta' : null,
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  key: const ValueKey('to'),
-                  initialValue: _toAccountId,
-                  items: [for (final a in accounts) DropdownMenuItem(value: a.id, child: Text(a.name))],
-                  decoration: const InputDecoration(labelText: 'Para (conta de destino)'),
-                  onChanged: (v) => setState(() => _toAccountId = v),
-                  validator: (v) => v == null
-                      ? 'Escolha a conta'
-                      : v == _accountId
-                      ? 'Escolha uma conta diferente da origem'
-                      : null,
-                ),
-              ] else ...[
-                if (_onCard)
-                  DropdownButtonFormField<String>(
-                    key: const ValueKey('card'),
-                    initialValue: _cardId,
-                    items: [for (final c in catalog.cards) DropdownMenuItem(value: c.id, child: Text(c.name))],
-                    decoration: InputDecoration(
-                      labelText: 'Cartão',
-                      helperText: card == null
-                          ? null
-                          : 'Entra na fatura que vence em ${shortDate(invoiceDueFor(_date, card))}',
-                    ),
-                    onChanged: (v) => setState(() => _cardId = v),
-                    validator: (v) => v == null ? 'Escolha o cartão' : null,
-                  )
-                else
-                  DropdownButtonFormField<String>(
-                    key: const ValueKey('account'),
-                    initialValue: _accountId,
-                    items: accountItems,
-                    decoration: const InputDecoration(labelText: 'Conta'),
-                    onChanged: (v) => setState(() => _accountId = v),
-                    validator: (v) => v == null ? 'Escolha a conta' : null,
+              const SizedBox(width: 12),
+              Expanded(
+                child: MoneyField(
+                  controller: _amount,
+                  label: _isForecast
+                      ? 'Valor previsto'
+                      : _repeat == _Repeat.installments && _installmentIsTotal
+                      ? 'Valor total'
+                      : 'Valor',
+                  autofocus: !_isEdit,
+                  style: SewFonts.mono(
+                    theme.textTheme.headlineMedium,
+                  ).copyWith(color: typeColor, fontWeight: FontWeight.w700),
+                  decoration: const InputDecoration(
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.symmetric(vertical: 4),
                   ),
-                const SizedBox(height: 16),
-                CategoryDropdown(
-                  income: _type == TxType.income,
-                  value: _categoryId,
-                  onChanged: (v) => setState(() => _categoryId = v),
+                  validator: (c) => c <= 0 ? 'Informe o valor' : null,
+                  onChanged: (_) => setState(() {}),
                 ),
-              ],
-              if (_canAbate) _abateTile(theme),
-              if (_existing?.isCounterpart ?? false) _counterpartInfo(),
-              if (_canCounterpart) _counterpartTile(catalog),
-              if (_isForecast && _isEdit && _existing!.forecast != null) _forecastInfo(theme, _existing!.forecast!),
-              if (!_onCard && !_isForecast)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _paid,
-                  onChanged: (v) => setState(() {
-                    _paid = v;
-                    _paidTouched = true;
-                  }),
-                  title: Text(switch (_type) {
-                    TxType.income => 'Recebido',
-                    TxType.expense => 'Pago',
-                    TxType.transfer => 'Realizada',
-                  }),
-                  subtitle: Text(
-                    _repeat == _Repeat.none
-                        ? 'Desligado = pendente (entra só no saldo previsto)'
-                        : 'Vale para as ocorrências até hoje; as futuras ficam pendentes',
-                  ),
-                ),
-              if (!_isEdit) ...[
-                const SizedBox(height: 8),
-                Text('Repetição', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 8),
-                SegmentedButton<_Repeat>(
-                  segments: [
-                    const ButtonSegment(value: _Repeat.none, label: Text('Não repete')),
-                    ButtonSegment(value: _Repeat.installments, label: const Text('Parcelado'), enabled: !_isForecast),
-                    const ButtonSegment(value: _Repeat.fixed, label: Text('Fixo')),
-                  ],
-                  selected: {_repeat},
-                  onSelectionChanged: (s) => setState(() {
-                    _repeat = s.first;
-                    if (_repeat != _Repeat.none) {
-                      _forecast = null;
-                      _forecastId = null;
-                    }
-                  }),
-                  showSelectedIcon: false,
-                ),
-                if (_repeat == _Repeat.installments) ..._installmentFields(theme),
-                if (_repeat == _Repeat.fixed) ..._fixedFields(theme),
-              ],
-              if (_isEdit && _isGrouped)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Card(
-                    child: ListTile(
-                      leading: Icon(_existing!.isFixed ? Icons.repeat : Icons.view_week_outlined),
-                      title: Text(
-                        _existing!.isFixed
-                            ? 'Lançamento fixo'
-                            : 'Parcela ${_existing!.installmentNumber}/${_existing!.installmentTotal}',
-                      ),
-                      subtitle: const Text(
-                        'Ao salvar ou excluir, você escolhe se vale só para este ou também para os outros.',
-                      ),
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _notes,
-                decoration: const InputDecoration(labelText: 'Observação (opcional)'),
-                maxLines: 3,
-                minLines: 1,
-              ),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: _saving ? null : _save,
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-                child: _saving
-                    ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Text('Salvar'),
               ),
             ],
           ),
-        ),
+          const SizedBox(height: 10),
+          _DateRow(date: _date, today: _today, onPick: () => _pickDate(), onSelect: _setDate),
+        ],
       ),
+    );
+  }
+
+  /// Resumo ao lado do "Salvar": o valor e para onde vai.
+  Widget _saveSummary(ThemeData theme, Color typeColor) {
+    final catalog = context.read<Catalog>();
+    final cents = textToCents(_amount.text);
+    final where = _type == TxType.transfer
+        ? '${catalog.account(_accountId)?.name ?? '?'} → ${catalog.account(_toAccountId)?.name ?? '?'}'
+        : _onCard
+        ? catalog.card(_cardId)?.name ?? ''
+        : catalog.account(_accountId)?.name ?? '';
+    final repeat = switch (_repeat) {
+      _Repeat.none => '',
+      _Repeat.installments => ' · ${int.tryParse(_installments.text) ?? '?'}×',
+      _Repeat.fixed => ' · fixo',
+    };
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          money(cents),
+          style: SewFonts.mono(theme.textTheme.titleMedium).copyWith(color: typeColor, fontWeight: FontWeight.w700),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        Text(
+          '$where$repeat',
+          style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
     );
   }
 
@@ -696,6 +879,7 @@ class _TransactionFormState extends State<TransactionForm> {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Card(
+        margin: EdgeInsets.zero,
         child: Column(
           children: [
             ListTile(
@@ -763,6 +947,7 @@ class _TransactionFormState extends State<TransactionForm> {
   Widget _counterpartInfo() => const Padding(
     padding: EdgeInsets.only(top: 8),
     child: Card(
+      margin: EdgeInsets.zero,
       child: ListTile(
         leading: Icon(Icons.compare_arrows),
         title: Text('Contrapartida'),
@@ -777,6 +962,7 @@ class _TransactionFormState extends State<TransactionForm> {
   Widget _forecastInfo(ThemeData theme, ForecastInfo f) => Padding(
     padding: const EdgeInsets.only(top: 8),
     child: Card(
+      margin: EdgeInsets.zero,
       child: ListTile(
         leading: const Icon(Icons.insights_outlined),
         title: Text(switch (f.state) {
@@ -877,6 +1063,132 @@ class _TransactionFormState extends State<TransactionForm> {
   ];
 }
 
+/// Bloco do formulário: título pequeno com ícone e os campos num cartão.
+class _Section extends StatelessWidget {
+  const _Section({required this.title, required this.icon, required this.children});
+
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final caps = theme.textTheme.labelSmall?.copyWith(
+      color: scheme.onSurfaceVariant,
+      letterSpacing: 1.1,
+      fontWeight: FontWeight.w600,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 6),
+            child: Row(
+              children: [
+                Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Text(title.toUpperCase(), style: caps),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Option {
+  const _Option(this.id, this.name, this.color, this.icon);
+  final String id;
+  final String name;
+  final Color? color;
+  final IconData icon;
+}
+
+/// Escolha de conta ou cartão em chips (um toque), com validação de formulário.
+class _OptionPicker extends StatelessWidget {
+  const _OptionPicker({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.label,
+    this.helper,
+    this.validator,
+  });
+
+  final List<_Option> options;
+  final String? value;
+  final ValueChanged<String> onChanged;
+  final String? label;
+  final String? helper;
+  final FormFieldValidator<String>? validator;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return FormField<String>(
+      // O valor vem de fora: recria o campo quando ele muda, para a validação ver o atual.
+      key: ValueKey(value),
+      initialValue: value,
+      validator: validator,
+      builder: (field) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (label != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(label!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+            ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final o in options)
+                ChoiceChip(
+                  avatar: Icon(o.icon, size: 18, color: o.color ?? scheme.primary),
+                  label: Text(o.name),
+                  selected: o.id == value,
+                  showCheckmark: false,
+                  selectedColor: (o.color ?? scheme.primary).withValues(alpha: 0.18),
+                  side: BorderSide(
+                    color: o.id == value ? (o.color ?? scheme.primary) : scheme.outlineVariant,
+                    width: o.id == value ? 1.6 : 1,
+                  ),
+                  onSelected: (_) => onChanged(o.id),
+                ),
+            ],
+          ),
+          if (field.hasError)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(field.errorText!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.error)),
+            )
+          else if (helper != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(helper!, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _DateRow extends StatelessWidget {
   const _DateRow({required this.date, required this.today, required this.onPick, required this.onSelect});
 
@@ -894,16 +1206,28 @@ class _DateRow extends StatelessWidget {
           child: OutlinedButton.icon(
             onPressed: onPick,
             icon: const Icon(Icons.calendar_today_outlined, size: 18),
-            label: Text('${dayTitle(date)} de ${date.year}'),
-            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), alignment: Alignment.centerLeft),
+            label: Text('${shortDate(date)}/${date.year}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(44),
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
           ),
         ),
         const SizedBox(width: 8),
-        ChoiceChip(label: const Text('Hoje'), selected: sameDay(date, today), onSelected: (_) => onSelect(today)),
+        ChoiceChip(
+          label: const Text('Hoje'),
+          selected: sameDay(date, today),
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => onSelect(today),
+        ),
         const SizedBox(width: 6),
         ChoiceChip(
           label: const Text('Ontem'),
           selected: sameDay(date, yesterday),
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
           onSelected: (_) => onSelect(yesterday),
         ),
       ],

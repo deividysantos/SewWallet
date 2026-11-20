@@ -111,8 +111,76 @@ class _CategoryFormState extends State<CategoryForm> {
   late String? _color = widget.existing?.color ?? swatches.first;
   late String _icon = widget.existing?.icon ?? 'label';
   bool _saving = false;
+  String _iconQuery = '';
 
   bool get _isEdit => widget.existing != null;
+
+  static String _norm(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp('[áàâã]'), 'a')
+      .replaceAll(RegExp('[éê]'), 'e')
+      .replaceAll('í', 'i')
+      .replaceAll(RegExp('[óôõ]'), 'o')
+      .replaceAll('ú', 'u')
+      .replaceAll('ç', 'c');
+
+  /// Ícones por grupo; com busca, só os que batem (pelo nome em português ou do grupo).
+  List<Widget> _iconGroups(ThemeData theme, ColorScheme scheme, Color color) {
+    final q = _norm(_iconQuery.trim());
+    Widget cell(CategoryIconDef d) {
+      final sel = d.name == _icon;
+      return Tooltip(
+        key: ValueKey('icon-${d.name}'),
+        message: d.label,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () => setState(() => _icon = d.name),
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: sel ? color.withValues(alpha: 0.2) : null,
+              border: Border.all(color: sel ? color : scheme.outlineVariant, width: sel ? 2 : 1),
+            ),
+            child: Icon(d.icon, color: sel ? color : scheme.onSurfaceVariant),
+          ),
+        ),
+      );
+    }
+
+    final out = <Widget>[];
+    for (final (group, icons) in categoryIconGroups) {
+      final shown = q.isEmpty || _norm(group).contains(q)
+          ? icons
+          : icons.where((d) => _norm(d.label).contains(q) || d.name.contains(q)).toList();
+      if (shown.isEmpty) continue;
+      out
+        ..add(
+          Padding(
+            padding: const EdgeInsets.only(top: 12, bottom: 6),
+            child: Text(
+              group.toUpperCase(),
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                letterSpacing: 1.1,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        )
+        ..add(Wrap(spacing: 8, runSpacing: 8, children: [for (final d in shown) cell(d)]));
+    }
+    if (out.isEmpty) {
+      out.add(
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text('Nenhum ícone com "$_iconQuery".', textAlign: TextAlign.center),
+        ),
+      );
+    }
+    return out;
+  }
 
   @override
   void dispose() {
@@ -220,33 +288,16 @@ class _CategoryFormState extends State<CategoryForm> {
             const SizedBox(height: 20),
             Text('Ícone', style: theme.textTheme.titleSmall),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final name in categoryIconNames)
-                  Tooltip(
-                    message: name,
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => setState(() => _icon = name),
-                      child: Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: name == _icon ? color.withValues(alpha: 0.2) : null,
-                          border: Border.all(
-                            color: name == _icon ? color : scheme.outlineVariant,
-                            width: name == _icon ? 2 : 1,
-                          ),
-                        ),
-                        child: Icon(categoryIcon(name), color: name == _icon ? color : scheme.onSurfaceVariant),
-                      ),
-                    ),
-                  ),
-              ],
+            TextField(
+              decoration: const InputDecoration(
+                hintText: 'Buscar ícone (ex.: mercado, carro, pet)',
+                prefixIcon: Icon(Icons.search),
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _iconQuery = v),
             ),
+            const SizedBox(height: 4),
+            ..._iconGroups(theme, scheme, color),
             const SizedBox(height: 24),
             FilledButton(
               onPressed: _saving ? null : _save,

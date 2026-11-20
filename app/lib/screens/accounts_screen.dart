@@ -9,6 +9,7 @@ import '../widgets/common.dart';
 import '../widgets/money_field.dart';
 import '../widgets/stitch.dart';
 import 'categories_screen.dart';
+import 'ofx_import_screen.dart';
 
 IconData accountIcon(String type) => switch (type) {
   'SAVINGS' => Icons.savings_outlined,
@@ -98,6 +99,12 @@ class AccountsScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Contas'),
         actions: [
+          if (active.isNotEmpty)
+            IconButton(
+              tooltip: 'Importar extrato (OFX)',
+              icon: const Icon(Icons.upload_file),
+              onPressed: () => _importStatement(context, active),
+            ),
           IconButton(
             tooltip: 'Categorias',
             icon: const Icon(Icons.label_outline),
@@ -114,6 +121,32 @@ class AccountsScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Escolhe a conta (se houver mais de uma) e importa um extrato OFX nela.
+Future<void> _importStatement(BuildContext context, List<Account> accounts) async {
+  final account = accounts.length == 1
+      ? accounts.first
+      : await showModalBottomSheet<Account>(
+          context: context,
+          showDragHandle: true,
+          builder: (ctx) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const ListTile(title: Text('Importar o extrato em qual conta?')),
+                for (final a in accounts)
+                  ListTile(
+                    leading: IconBadge(icon: accountIcon(a.type), color: hexColor(a.color)),
+                    title: Text(a.name),
+                    onTap: () => Navigator.pop(ctx, a),
+                  ),
+              ],
+            ),
+          ),
+        );
+  if (account == null || !context.mounted) return;
+  await pickAndImportAccountOfx(context, accountId: account.id);
 }
 
 class _AccountTile extends StatelessWidget {
@@ -276,6 +309,20 @@ class _AccountFormState extends State<AccountForm> {
             Text('Cor', style: theme.textTheme.titleSmall),
             const SizedBox(height: 8),
             ColorChoice(value: _color, onChanged: (c) => setState(() => _color = c)),
+            if (_isEdit) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        final done = await pickAndImportAccountOfx(context, accountId: widget.existing!.id);
+                        if (done && context.mounted) Navigator.pop(context, true);
+                      },
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Importar extrato (OFX)'),
+                style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+              ),
+            ],
             if (_isEdit)
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

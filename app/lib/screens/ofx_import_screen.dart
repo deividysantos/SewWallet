@@ -11,6 +11,7 @@ import '../theme.dart';
 import '../util/format.dart';
 import '../widgets/category_dropdown.dart';
 import '../widgets/common.dart';
+import '../widgets/merchant_alias.dart';
 
 /// Escolhe um arquivo .ofx e abre a revisão da importação para a fatura que fecha em [refMonth].
 /// Retorna true se algo foi importado.
@@ -25,6 +26,24 @@ Future<bool> pickAndImportOfx(BuildContext context, {required String cardId, req
   final result = await Navigator.of(context).push<bool>(
     MaterialPageRoute(
       builder: (_) => OfxImportScreen(cardId: cardId, refMonth: refMonth, ofx: decodeOfx(bytes)),
+    ),
+  );
+  return result == true;
+}
+
+/// Escolhe um extrato .ofx e abre a revisão da importação na conta [accountId].
+/// Retorna true se algo foi importado.
+Future<bool> pickAndImportAccountOfx(BuildContext context, {required String accountId}) async {
+  final picked = await FilePicker.platform.pickFiles(
+    type: FileType.custom,
+    allowedExtensions: const ['ofx', 'OFX'],
+    withData: true,
+  );
+  final bytes = picked?.files.single.bytes;
+  if (bytes == null || !context.mounted) return false;
+  final result = await Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => OfxImportScreen(accountId: accountId, ofx: decodeOfx(bytes)),
     ),
   );
   return result == true;
@@ -53,7 +72,10 @@ class _Entry {
       creates = j['creates'] as int,
       matchDescription = (j['match'] as Map?)?['description'] as String?,
       matchReason = (j['match'] as Map?)?['reason'] as String?,
-      description = TextEditingController(text: j['name'] as String),
+      matchPending = (j['match'] as Map?)?['pending'] as bool? ?? false,
+      matchDate = (j['match'] as Map?)?['date'] == null ? null : parseDate((j['match'] as Map)['date'] as String),
+      initialDescription = (j['aliasName'] as String?) ?? j['name'] as String,
+      description = TextEditingController(text: (j['aliasName'] as String?) ?? j['name'] as String),
       categoryId = j['suggestedCategoryId'] as String?;
 
   final int index;
@@ -71,6 +93,12 @@ class _Entry {
   final String? matchDescription;
   final String? matchReason;
 
+  /// Extrato de conta: o lançamento do app está pendente e vai receber baixa.
+  final bool matchPending;
+  final DateTime? matchDate;
+
+  /// Nome sugerido ao abrir (o lembrado para o estabelecimento, ou o do arquivo).
+  final String initialDescription;
   final TextEditingController description;
   String? categoryId;
   bool include = true;
@@ -79,12 +107,17 @@ class _Entry {
 }
 
 /// Revisão da importação: lançamentos novos (nome e categoria editáveis), já lançados e ignorados.
+/// Fatura do cartão ([cardId] + [refMonth]) ou extrato de conta ([accountId]).
 class OfxImportScreen extends StatefulWidget {
-  const OfxImportScreen({super.key, required this.cardId, required this.refMonth, required this.ofx});
+  const OfxImportScreen({super.key, this.cardId, this.refMonth, this.accountId, required this.ofx})
+    : assert((cardId != null && refMonth != null) || accountId != null);
 
-  final String cardId;
-  final DateTime refMonth;
+  final String? cardId;
+  final DateTime? refMonth;
+  final String? accountId;
   final String ofx;
+
+  bool get isAccount => accountId != null;
 
   @override
   State<OfxImportScreen> createState() => _OfxImportScreenState();
@@ -100,7 +133,9 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
   DateTime? _fileStart;
   DateTime? _fileEnd;
 
-  String get _base => '/cards/${widget.cardId}/invoices/${apiDate(widget.refMonth)}/ofx';
+  String get _base => widget.isAccount
+      ? '/accounts/${widget.accountId}/ofx'
+      : '/cards/${widget.cardId}/invoices/${apiDate(widget.refMonth!)}/ofx';
 
   @override
   void initState() {
@@ -128,7 +163,7 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
       setState(() {
         _entries = [for (final j in data['entries'] as List) _Entry(j as Map<String, dynamic>)];
         _notInFile = [for (final j in data['notInFile'] as List) j as Map<String, dynamic>];
-        _closingDate = parseDate((data['invoice'] as Map)['closingDate'] as String);
+        _closingDate = data['invoice'] == null ? null : parseDate((data['invoice'] as Map)['closingDate'] as String);
         _fileStart = stmt['start'] == null ? null : parseDate(stmt['start'] as String);
         _fileEnd = stmt['end'] == null ? null : parseDate(stmt['end'] as String);
       });
@@ -167,7 +202,18 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
               as Map<String, dynamic>;
       await catalog.refresh();
       if (!mounted) return;
-      showSnack(context, '${r['created']} lançamento(s) criado(s), ${r['linked']} conciliado(s)');
+      // Nomes trocados na revisão: lembrar para as próximas importações e notificações?
+      await offerMerchantAliases(context, [
+        for (final e in news)
+          if (e.include && e.description.text.trim() != e.initialDescription) (e.name, e.description.text.trim()),
+      ]);
+      if (!mounted) return;
+      final paid = r['paid'] as int? ?? 0;
+      showSnack(
+        context,
+        '${r['created']} lançamento(s) criado(s), ${r['linked']} conciliado(s)'
+        '${paid > 0 ? ', $paid com baixa' : ''}',
+      );
       Navigator.pop(context, true);
     } catch (e) {
       if (mounted) showSnack(context, e.toString());
@@ -181,8 +227,14 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
     final news = _with('new');
     final toCreate = news.where((e) => e.include).fold<int>(0, (s, e) => s + e.creates);
     final linking = _with('matched').length;
+    final account = widget.isAccount ? context.read<Catalog>().account(widget.accountId) : null;
+    final toPay = _with('matched').where((e) => e.matchPending).length;
     return Scaffold(
-      appBar: AppBar(title: Text('Importar OFX · ${monthTitle(widget.refMonth)}')),
+      appBar: AppBar(
+        title: Text(
+          widget.isAccount ? 'Extrato · ${account?.name ?? 'conta'}' : 'Importar OFX · ${monthTitle(widget.refMonth!)}',
+        ),
+      ),
       body: _body(),
       bottomNavigationBar: _loading || _error != null
           ? null
@@ -194,7 +246,11 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
                   icon: _saving
                       ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.download_done),
-                  label: Text(toCreate == 0 ? 'Confirmar conciliação' : 'Importar $toCreate lançamento(s)'),
+                  label: Text(
+                    toCreate == 0
+                        ? (toPay > 0 ? 'Dar baixa em $toPay e conciliar' : 'Confirmar conciliação')
+                        : 'Importar $toCreate lançamento(s)${toPay > 0 ? ' e dar $toPay baixa(s)' : ''}',
+                  ),
                   style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
                 ),
               ),
@@ -273,20 +329,31 @@ class _OfxImportScreenState extends State<OfxImportScreen> {
         ),
         if (news.isNotEmpty) ...[
           section('Novos (${news.length})', 'Revise o nome e a categoria. Desmarque o que não quer importar.'),
-          for (final e in news) _NewEntryTile(entry: e, onChanged: () => setState(() {})),
+          for (final e in news) _NewEntryTile(entry: e, isAccount: widget.isAccount, onChanged: () => setState(() {})),
         ],
         if (matched.isNotEmpty)
           ExpansionTile(
+            initiallyExpanded: matched.any((e) => e.matchPending),
             title: Text('Já lançados (${matched.length})', style: theme.textTheme.titleSmall),
-            subtitle: Text('Mesmo id, mesmo valor e data, ou mesma parcela. Nada será criado.', style: muted),
+            subtitle: Text(
+              widget.isAccount
+                  ? 'Mesmo id ou mesmo valor (até 3 dias de diferença). Nada será criado; '
+                        'os pendentes recebem baixa na data do extrato.'
+                  : 'Mesmo id, mesmo valor e data, ou mesma parcela. Nada será criado.',
+              style: muted,
+            ),
             children: [
               for (final e in matched)
                 ListTile(
                   dense: true,
-                  leading: const Icon(Icons.link),
+                  leading: Icon(e.matchPending ? Icons.task_alt : Icons.link),
                   title: Text(e.matchDescription ?? e.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
-                    'No arquivo: ${e.memo} · ${shortDate(e.date)}',
+                    [
+                      'No arquivo: ${e.memo} · ${shortDate(e.date)}',
+                      if (e.matchDate != null && !sameDay(e.matchDate!, e.date)) 'no app: ${shortDate(e.matchDate!)}',
+                      if (e.matchPending) 'pendente → recebe baixa',
+                    ].join(' · '),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -349,9 +416,10 @@ class _AmountText extends StatelessWidget {
 }
 
 class _NewEntryTile extends StatelessWidget {
-  const _NewEntryTile({required this.entry, required this.onChanged});
+  const _NewEntryTile({required this.entry, required this.onChanged, this.isAccount = false});
 
   final _Entry entry;
+  final bool isAccount;
   final VoidCallback onChanged;
 
   @override
@@ -361,7 +429,7 @@ class _NewEntryTile extends StatelessWidget {
     final e = entry;
     final details = [
       shortDate(e.date),
-      if (e.isCredit) 'Estorno',
+      if (e.isCredit) isAccount ? 'Entrada' : 'Estorno',
       if (e.installmentLabel != null) e.installmentLabel!,
     ].join(' · ');
 

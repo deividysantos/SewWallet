@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'budget_report_screen.dart';
 import 'cashflow_report_screen.dart';
 import 'category_report_screen.dart';
 import 'counterpart_report_screen.dart';
 import 'forecast_report_screen.dart';
 import 'saved_filters_screen.dart';
+import 'tag_report_screen.dart';
 
 /// Um relatório disponível na aba Relatórios.
 class _ReportEntry {
@@ -20,6 +22,12 @@ class _ReportEntry {
 
 /// Novos relatórios entram nesta lista.
 final _reports = <_ReportEntry>[
+  _ReportEntry(
+    title: 'Orçamentos',
+    description: 'Orçado × gasto por categoria no mês, o ritmo até hoje e os últimos meses',
+    icon: Icons.savings_outlined,
+    open: BudgetReportScreen.open,
+  ),
   _ReportEntry(
     title: 'Por categoria',
     description: 'Quanto foi gasto (ou recebido) em cada categoria, comparado ao período anterior',
@@ -43,6 +51,12 @@ final _reports = <_ReportEntry>[
     description: 'Compras para outras pessoas: quanto falta receber de volta e quanto já voltou',
     icon: Icons.compare_arrows,
     open: CounterpartReportScreen.open,
+  ),
+  _ReportEntry(
+    title: 'Por tag',
+    description: 'Quanto saiu e entrou em cada tag (ex.: viagem, reforma) no mês ou no ano',
+    icon: Icons.sell_outlined,
+    open: TagReportScreen.open,
   ),
 ];
 

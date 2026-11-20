@@ -20,6 +20,10 @@ class Catalog extends ChangeNotifier {
   List<Account> accounts = [];
   List<CardInfo> cards = [];
   List<Category> categories = [];
+  List<TagRef> tags = [];
+
+  /// Orçamento mensal por categoria (id da categoria → centavos).
+  Map<String, int> budgets = {};
   bool loaded = false;
   String? error;
 
@@ -34,6 +38,7 @@ class Catalog extends ChangeNotifier {
 
   Account? account(String? id) => accounts.where((a) => a.id == id).firstOrNull;
   CardInfo? card(String? id) => cards.where((c) => c.id == id).firstOrNull;
+  TagRef? tag(String? id) => tags.where((t) => t.id == id).firstOrNull;
 
   void _onSession() {
     if (_session.token == _lastToken) return;
@@ -41,6 +46,8 @@ class Catalog extends ChangeNotifier {
     accounts = [];
     cards = [];
     categories = [];
+    tags = [];
+    budgets = {};
     preferredFilters = {};
     loaded = false;
     error = null;
@@ -60,9 +67,24 @@ class Catalog extends ChangeNotifier {
     } catch (e) {
       error = e.toString();
     }
-    await _loadFilters();
+    await Future.wait([_loadFilters(), _loadExtras()]);
     revision++;
     notifyListeners();
+    onRefreshed?.call();
+  }
+
+  /// Chamado depois de cada recarga (atualiza o widget da tela inicial no Android).
+  static void Function()? onRefreshed;
+
+  /// Tags e orçamentos: não impedem o app de abrir se falharem (servidor antigo, por exemplo).
+  Future<void> _loadExtras() async {
+    try {
+      final r = await Future.wait([_session.api.get('/tags'), _session.api.get('/budgets')]);
+      tags = TagRef.listFromJson(r[0]);
+      budgets = {
+        for (final b in (r[1] as List).cast<Map<String, dynamic>>()) b['categoryId'] as String: b['amount'] as int,
+      };
+    } catch (_) {}
   }
 
   /// Os filtros preferidos não impedem o app de abrir se falharem.

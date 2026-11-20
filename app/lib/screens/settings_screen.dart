@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../state/device_features.dart';
 import '../state/settings.dart';
 import '../widgets/stitch.dart';
+import 'budgets_screen.dart';
 import 'categories_screen.dart';
+import 'merchant_aliases_screen.dart';
 import 'notification_settings_screen.dart';
+import 'reminder_settings_screen.dart';
 import 'saved_filters_screen.dart';
+import 'tags_screen.dart';
 
 /// Configurações do app. Novas parametrizações entram aqui, cada grupo na sua seção.
 class SettingsScreen extends StatelessWidget {
@@ -75,6 +80,20 @@ class SettingsScreen extends StatelessWidget {
             onTap: () => CategoriesScreen.open(context),
           ),
           ListTile(
+            leading: const Icon(Icons.sell_outlined),
+            title: const Text('Tags'),
+            subtitle: const Text('Marcadores que juntam lançamentos de categorias diferentes'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => TagsScreen.open(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.savings_outlined),
+            title: const Text('Orçamentos'),
+            subtitle: const Text('Quanto gastar por mês em cada categoria'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => BudgetsScreen.open(context),
+          ),
+          ListTile(
             leading: const Icon(Icons.bookmarks_outlined),
             title: const Text('Filtros salvos'),
             subtitle: const Text('Filtro preferido de cada relatório e do Início'),
@@ -88,6 +107,21 @@ class SettingsScreen extends StatelessWidget {
             trailing: const Icon(Icons.chevron_right),
             onTap: () => NotificationSettingsScreen.open(context),
           ),
+          ListTile(
+            leading: const Icon(Icons.storefront_outlined),
+            title: const Text('Nomes de estabelecimentos'),
+            subtitle: const Text('Nome estranho do banco ou do OFX → o nome que você escolheu'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => MerchantAliasesScreen.open(context),
+          ),
+          if (DeviceFeatures.supported)
+            ListTile(
+              leading: const Icon(Icons.alarm_outlined),
+              title: const Text('Lembretes de vencimento'),
+              subtitle: const Text('Notificação no celular do que vence (e do que atrasou)'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => ReminderSettingsScreen.open(context),
+            ),
           const SizedBox(height: 40),
           const Center(child: SewMark(size: 22)),
           const SizedBox(height: 6),

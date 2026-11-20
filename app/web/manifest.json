@@ -3,7 +3,7 @@
     "short_name": "SewWallet",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#F4EEE3",
+    "background_color": "#1F2C38",
     "theme_color": "#1F2C38",
     "description": "Finanças sob medida, no seu servidor.",
     "orientation": "portrait-primary",

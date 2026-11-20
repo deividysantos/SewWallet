@@ -7,11 +7,14 @@ import '../state/session.dart';
 import '../state/settings.dart';
 import '../theme.dart';
 import '../util/format.dart';
+import '../widgets/budget_bar.dart';
 import '../widgets/common.dart';
 import '../widgets/month_switcher.dart';
 import '../widgets/new_transaction_fab.dart';
 import '../widgets/preferred_filter.dart';
 import '../widgets/stitch.dart';
+import 'budget_report_screen.dart';
+import 'budgets_screen.dart';
 import 'card_detail_screen.dart';
 import 'category_report_screen.dart';
 import 'counterpart_report_screen.dart';
@@ -282,9 +285,55 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _BalanceCard(data: d),
     _ResultCard(data: d, counterparts: _counterparts),
     if (d.invoices.isNotEmpty || d.cards.isNotEmpty) _CardsCard(data: d, forecasts: _forecasts),
+    if (d.budgets != null) _BudgetsCard(data: d.budgets!),
     if (d.topExpenses.isNotEmpty) _TopCategories(data: d),
     _ExtrasCard(data: d),
   ];
+}
+
+/// Orçamentos do mês: os mais apertados primeiro (até 4) e o total.
+class _BudgetsCard extends StatelessWidget {
+  const _BudgetsCard({required this.data});
+  final BudgetSummary data;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pace = data.elapsed > 0 && data.elapsed < 1 ? data.elapsed : null;
+    final t = data.totals;
+    return StitchedCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _CardTitle('Orçamentos', icon: Icons.savings_outlined, onMore: () => BudgetReportScreen.open(context)),
+          if (data.items.isEmpty)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Defina quanto quer gastar por mês em cada categoria.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(onPressed: () => BudgetsScreen.open(context), child: const Text('Definir')),
+              ],
+            )
+          else ...[
+            for (final r in data.items.take(4)) BudgetTile(row: r, pace: pace, dense: true),
+            if (data.items.length > 1)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Total: ${money(t.spent)} de ${money(t.budget)}'
+                  '${data.items.length > 4 ? ' · ${data.items.length - 4} outras categorias' : ''}',
+                  style: theme.textTheme.labelMedium,
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 TextStyle? _caps(BuildContext context) => Theme.of(context).textTheme.labelSmall?.copyWith(

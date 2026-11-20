@@ -108,6 +108,12 @@ Valores em **centavos** (inteiros) e datas em `AAAA-MM-DD`. Tudo exige
 | `POST /suggestions/:id/accept\|dismiss\|undo\|retry` | Aceitar (com `transactionId` criado), descartar, desfazer (volta a baixa para pendente) ou reprocessar |
 | `GET /report-filters`, `PUT/DELETE /report-filters/:report` | Filtro preferido de cada relatório (`dashboard`, `cashflow`, `categories`, `forecasts`, `counterparts`), sem o período |
 | `GET /reports/forecasts` | Previsões do mês (`month`), com previsto/abatido/restante, fixas × avulsas e abatimentos. Filtros: `accountIds`, `cardIds`, `type`, `state=OPEN\|CLOSED\|EXPIRED\|all` |
+| `GET/POST/PUT/DELETE /tags` | Tags (com quantos lançamentos usam cada uma). Lançamentos recebem `tagIds` no `POST`/`PUT /transactions`; `GET /transactions?tagIds=` filtra |
+| `GET /budgets`, `PUT/DELETE /budgets/:categoryId` | Orçamento mensal (`amount`) de uma categoria de despesa |
+| `GET /reports/budgets` | Orçado × gasto do mês (`month`): previsto, realizado, ritmo, situação, 6 meses de histórico e gasto fora do orçamento. Filtros: `accountIds`, `forecasts`, `counterparts` (padrão `false`) |
+| `GET /reports/tags` | Despesas e receitas por tag no intervalo (`from`, `to`, `forecasts`) |
+| `POST /accounts/:id/ofx/preview`, `POST /accounts/:id/ofx/import` | Importar extrato OFX de uma conta (prévia e importação) |
+| `GET /reminders?days=` | O que vence até hoje + `days` e não foi pago (despesas em conta e faturas, atrasados inclusos) e o saldo das contas; usado pelos lembretes e pelo widget |
 
 ## Ambientes
 
@@ -160,7 +166,24 @@ Valores em **centavos** (inteiros) e datas em `AAAA-MM-DD`. Tudo exige
   - A IA (`AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` no `.env.prod`; padrão DeepSeek `deepseek-flash`,
     qualquer API no formato da OpenAI serve) extrai tipo, valor, data, conta/cartão (pelo final do
     cartão, cadastrado no cartão) e categoria (aprendendo com os lançamentos recentes).
-  - Mesmo tipo e valor exato: pendente em conta no mesmo dia (ou até 10 dias de distância) recebe
+  - Mesmo tipo e valor exato (notificações): pendente em conta no mesmo dia (ou até 10 dias de distância) recebe
     baixa; já pago, ou compra igual no cartão (±1 dia), é ignorado; senão vira **sugestão** (Início →
     ✨). Dois candidatos igualmente perto não são escolhidos sozinhos. Tudo pode ser desfeito na aba
     Processadas. O texto das notificações dos apps marcados vai para o serviço de IA.
+- **Tags**: marcadores livres (ex.: "viagem") que juntam lançamentos de categorias diferentes.
+  Parcelas e ocorrências de fixos recebem as mesmas tags; editar com "este e os próximos"/"todos"
+  troca as tags do grupo. Filtro na aba Lançamentos e relatório "Por tag".
+- **Orçamentos**: um valor mensal por categoria de despesa (o mesmo todo mês). Gasto = despesas
+  pendentes e pagas + compras no cartão pela data da compra (estornos abatem); com "Considerar
+  previsões", o que falta das previsões também. Por padrão as compras com contrapartida não gastam
+  o orçamento. Situação: estourou (> 100%), quase no limite (≥ 80%), acima do ritmo (o já pago passou
+  da fração do mês que já correu) ou no ritmo. Aparece no Início e no relatório "Orçamentos".
+- **Extrato OFX da conta** (Contas → ⤒): concilia com tudo o que mexe na conta (despesas, receitas,
+  transferências, pagamento de fatura) pelo id do arquivo ou pelo mesmo valor a até 3 dias; os
+  pendentes conciliados recebem baixa na data do extrato. Os novos entram pagos.
+- **Lembretes de vencimento** (só Android; Configurações → Lembretes de vencimento): uma notificação
+  por dia, no horário escolhido, com as despesas pendentes em conta e as faturas a pagar até N dias
+  à frente (atrasados sempre). Um item vem com "Marcar como pago"; vários viram uma lista com o total.
+  Roda com o app fechado (WorkManager, `ReminderWorker.kt`), direto na API (precisa do Tailscale).
+- **Widget** (só Android): saldo das contas hoje e no fim do mês, o que vence e atalhos Despesa/Receita
+  que abrem o formulário. Atualiza quando algo muda no app, a cada 2 h e no botão ⟳.

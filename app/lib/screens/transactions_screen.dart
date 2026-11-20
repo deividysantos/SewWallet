@@ -10,6 +10,7 @@ import '../util/format.dart';
 import '../widgets/common.dart';
 import '../widgets/new_transaction_fab.dart';
 import '../widgets/stitch.dart';
+import '../widgets/tag_picker.dart';
 import 'card_detail_screen.dart';
 import 'categories_screen.dart';
 import 'settings_screen.dart';
@@ -27,6 +28,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   TransactionsPage? _page;
   Set<String> _accountFilter = {};
+  Set<String> _tagFilter = {};
   bool _includeCards = true;
   late bool _includeForecasts;
   late bool _forecastDefault;
@@ -52,7 +54,166 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     _cardDateView = _settings.cardDateView;
     _forecastDefault = _includeForecasts = _settings.includeForecasts;
     _settings.addListener(_onSettings);
+    final fav = _settings.defaultFilter;
+    if (fav != null) {
+      _setFilters(fav);
+      _settings.setCardDateView(fav.cardDateView); // o listener ignora: _cardDateView já é este
+    }
     _load();
+  }
+
+  /// Copia os filtros de um favorito para a tela (sem recarregar).
+  void _setFilters(FilterFavorite f) {
+    final known = _catalog.accounts.map((a) => a.id).toSet();
+    final knownTags = _catalog.tags.map((t) => t.id).toSet();
+    // Conta ou tag excluída depois de salvar o favorito: some do filtro.
+    _accountFilter = known.isEmpty ? {...f.accountIds} : f.accountIds.intersection(known);
+    _tagFilter = knownTags.isEmpty ? {...f.tagIds} : f.tagIds.intersection(knownTags);
+    _includeCards = f.includeCards;
+    _cardDateView = f.cardDateView;
+    _includeForecasts = f.includeForecasts;
+  }
+
+  FilterFavorite? get _activeFavorite => _settings.filterFavorites
+      .where(
+        (f) => f.matches(
+          accountIds: _accountFilter,
+          tagIds: _tagFilter,
+          includeCards: _includeCards,
+          cardDateView: _cardDateView,
+          includeForecasts: _includeForecasts,
+        ),
+      )
+      .firstOrNull;
+
+  void _applyFavorite(FilterFavorite? f) {
+    setState(() {
+      if (f != null) {
+        _setFilters(f);
+      } else {
+        _accountFilter = {};
+        _tagFilter = {};
+        _includeCards = true;
+        _includeForecasts = _forecastDefault;
+      }
+    });
+    if (f != null) _settings.setCardDateView(f.cardDateView);
+    _load();
+  }
+
+  Future<String?> _askFavoriteName({String initial = ''}) async {
+    final ctl = TextEditingController(text: initial);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(initial.isEmpty ? 'Salvar filtro favorito' : 'Renomear favorito'),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(labelText: 'Nome', hintText: 'Ex.: Só Nubank, Viagem…'),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Salvar')),
+        ],
+      ),
+    );
+    ctl.dispose();
+    final t = name?.trim() ?? '';
+    return t.isEmpty ? null : t;
+  }
+
+  /// Salva os filtros que estão aplicados como um favorito novo.
+  Future<void> _saveFavorite() async {
+    final name = await _askFavoriteName();
+    if (name == null) return;
+    await _settings.saveFilterFavorite(
+      FilterFavorite(
+        id: DateTime.now().microsecondsSinceEpoch.toRadixString(36),
+        name: name,
+        accountIds: {..._accountFilter},
+        tagIds: {..._tagFilter},
+        includeCards: _includeCards,
+        cardDateView: _cardDateView,
+        includeForecasts: _includeForecasts,
+      ),
+    );
+    if (mounted) _snack('Favorito "$name" salvo');
+  }
+
+  Future<void> _manageFavorite(FilterFavorite f) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(f.name, style: Theme.of(ctx).textTheme.titleMedium),
+              subtitle: Text(_describeFavorite(f)),
+            ),
+            ListTile(
+              leading: Icon(f.isDefault ? Icons.push_pin : Icons.push_pin_outlined),
+              title: Text(f.isDefault ? 'Não abrir mais com este filtro' : 'Abrir a lista com este filtro'),
+              onTap: () => Navigator.pop(ctx, 'default'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Renomear'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.update),
+              title: const Text('Trocar pelos filtros atuais'),
+              onTap: () => Navigator.pop(ctx, 'replace'),
+            ),
+            ListTile(
+              leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
+              title: const Text('Excluir favorito'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    switch (action) {
+      case 'default':
+        await _settings.setDefaultFilter(f.isDefault ? null : f.id);
+      case 'rename':
+        final name = await _askFavoriteName(initial: f.name);
+        if (name != null) await _settings.saveFilterFavorite(f.copyWith(name: name));
+      case 'replace':
+        await _settings.saveFilterFavorite(
+          FilterFavorite(
+            id: f.id,
+            name: f.name,
+            accountIds: {..._accountFilter},
+            tagIds: {..._tagFilter},
+            includeCards: _includeCards,
+            cardDateView: _cardDateView,
+            includeForecasts: _includeForecasts,
+            isDefault: f.isDefault,
+          ),
+        );
+      case 'delete':
+        await _settings.removeFilterFavorite(f.id);
+    }
+  }
+
+  String _describeFavorite(FilterFavorite f) {
+    final parts = <String>[
+      f.accountIds.isEmpty
+          ? 'Todas as contas'
+          : f.accountIds.map((id) => _catalog.account(id)?.name).whereType<String>().join(', '),
+      if (f.tagIds.isNotEmpty) f.tagIds.map((id) => _catalog.tag(id)?.name).whereType<String>().map((n) => '#$n').join(' '),
+      f.cardDateView == CardDateView.invoice ? 'cartão pela fatura' : 'cartão pela compra',
+      if (f.cardDateView == CardDateView.purchase && !f.includeCards) 'sem compras no cartão',
+      f.includeForecasts ? 'com previsões' : 'sem previsões',
+    ];
+    return parts.where((p) => p.isNotEmpty).join(' · ');
   }
 
   /// Mudou a visão das compras no cartão ou o padrão de "Considerar previsões".
@@ -99,6 +260,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           'from': apiDate(from),
           'to': apiDate(to),
           'accountIds': _accountFilter.join(','),
+          'tagIds': _tagFilter.join(','),
           'includeCards': '$_includeCards',
           'cardDate': _cardDateView.name,
           'forecasts': '$_includeForecasts',
@@ -212,12 +374,15 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   }
 
   Future<void> _openFilters() async {
-    final result = await showModalBottomSheet<(Set<String>, bool, CardDateView, bool)>(
+    final result = await showModalBottomSheet<_FilterResult>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (_) => _FilterSheet(
         accounts: _catalog.activeAccounts,
+        tags: _catalog.tags,
+        favorites: _settings.filterFavorites,
+        selectedTags: _tagFilter,
         selected: _accountFilter,
         includeCards: _includeCards,
         cardDateView: _cardDateView,
@@ -227,20 +392,67 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
     if (result == null) return;
     setState(() {
-      _accountFilter = result.$1;
-      _includeCards = result.$2;
-      _cardDateView = result.$3; // antes de salvar, para o listener não recarregar de novo
-      _includeForecasts = result.$4;
+      _accountFilter = result.accounts;
+      _includeCards = result.includeCards;
+      _cardDateView = result.cardDateView; // antes de salvar, para o listener não recarregar de novo
+      _includeForecasts = result.includeForecasts;
+      _tagFilter = result.tags;
     });
-    _settings.setCardDateView(result.$3);
+    _settings.setCardDateView(result.cardDateView);
     _load();
+    if (result.saveAsFavorite) await _saveFavorite();
+  }
+
+  /// Atalhos para os filtros favoritos, logo abaixo da barra.
+  Widget _favoritesBar(List<FilterFavorite> favorites) {
+    final active = _activeFavorite;
+    final scheme = Theme.of(context).colorScheme;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: Row(
+        children: [
+          for (final f in favorites)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: GestureDetector(
+                onLongPress: () => _manageFavorite(f),
+                child: FilterChip(
+                  key: ValueKey('fav-${f.id}'),
+                  avatar: Icon(
+                    f.isDefault ? Icons.push_pin : (f == active ? Icons.star : Icons.star_outline),
+                    size: 18,
+                    color: scheme.secondary,
+                  ),
+                  showCheckmark: false,
+                  label: Text(f.name),
+                  tooltip: '${_describeFavorite(f)}\nToque e segure para editar',
+                  selected: f == active,
+                  onSelected: (v) => _applyFavorite(v ? f : null),
+                ),
+              ),
+            ),
+          if (active == null &&
+              (_accountFilter.isNotEmpty ||
+                  _tagFilter.isNotEmpty ||
+                  !_includeCards ||
+                  _includeForecasts != _forecastDefault))
+            ActionChip(
+              avatar: const Icon(Icons.star_border, size: 18),
+              label: const Text('Favoritar filtro'),
+              onPressed: _saveFavorite,
+            ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final session = context.watch<Session>();
     final catalog = context.watch<Catalog>();
-    final filtered = _accountFilter.isNotEmpty || !_includeCards || _includeForecasts != _forecastDefault;
+    final filtered =
+        _accountFilter.isNotEmpty || _tagFilter.isNotEmpty || !_includeCards || _includeForecasts != _forecastDefault;
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
@@ -317,6 +529,28 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(height: 2, child: _loading ? const LinearProgressIndicator() : null),
+            if (context.watch<AppSettings>().filterFavorites case final favs when favs.isNotEmpty)
+              _favoritesBar(favs),
+            if (_tagFilter.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final id in _tagFilter)
+                      if (_catalog.tag(id) case final t?)
+                        InputChip(
+                          label: Text('#${t.name}'),
+                          visualDensity: VisualDensity.compact,
+                          onDeleted: () {
+                            setState(() => _tagFilter = {..._tagFilter}..remove(id));
+                            _load();
+                          },
+                        ),
+                  ],
+                ),
+              ),
             _SummaryCard(page: page),
             if (page.days.every((d) => d.items.isEmpty))
               Padding(
@@ -625,6 +859,7 @@ class _TxTile extends StatelessWidget {
       else if (tx.hasCounterpart)
         const _Tag('Com contrapartida', icon: Icons.compare_arrows),
       if (tx.overdue) _Tag('Atrasado', icon: Icons.warning_amber_rounded, color: colors.warning),
+      for (final t in tx.tags) TagChip(t),
     ];
     final forecast = tx.forecast;
     // Previsão mostra o que falta abater; fica esmaecida (é estimativa).
@@ -810,9 +1045,32 @@ class _InvoiceTile extends StatelessWidget {
   }
 }
 
+class _FilterResult {
+  const _FilterResult({
+    required this.accounts,
+    required this.includeCards,
+    required this.cardDateView,
+    required this.includeForecasts,
+    required this.tags,
+    this.saveAsFavorite = false,
+  });
+
+  final Set<String> accounts;
+  final bool includeCards;
+  final CardDateView cardDateView;
+  final bool includeForecasts;
+  final Set<String> tags;
+
+  /// Aplicar e já salvar como favorito (a tela pergunta o nome).
+  final bool saveAsFavorite;
+}
+
 class _FilterSheet extends StatefulWidget {
   const _FilterSheet({
     required this.accounts,
+    required this.tags,
+    required this.favorites,
+    required this.selectedTags,
     required this.selected,
     required this.includeCards,
     required this.cardDateView,
@@ -821,6 +1079,9 @@ class _FilterSheet extends StatefulWidget {
   });
 
   final List<Account> accounts;
+  final List<TagRef> tags;
+  final List<FilterFavorite> favorites;
+  final Set<String> selectedTags;
   final Set<String> selected;
   final bool includeCards;
   final CardDateView cardDateView;
@@ -833,20 +1094,72 @@ class _FilterSheet extends StatefulWidget {
 
 class _FilterSheetState extends State<_FilterSheet> {
   late Set<String> _selected = {...widget.selected};
+  late Set<String> _tags = {...widget.selectedTags};
   late bool _includeCards = widget.includeCards;
   late CardDateView _cardDate = widget.cardDateView;
   late bool _includeForecasts = widget.includeForecasts;
 
+  _FilterResult _result({bool save = false}) => _FilterResult(
+    accounts: _selected,
+    includeCards: _includeCards,
+    cardDateView: _cardDate,
+    includeForecasts: _includeForecasts,
+    tags: _tags,
+    saveAsFavorite: save,
+  );
+
+  bool _isActive(FilterFavorite f) => f.matches(
+    accountIds: _selected,
+    tagIds: _tags,
+    includeCards: _includeCards,
+    cardDateView: _cardDate,
+    includeForecasts: _includeForecasts,
+  );
+
+  void _load(FilterFavorite f) => setState(() {
+    final ids = widget.accounts.map((a) => a.id).toSet();
+    _selected = f.accountIds.intersection(ids);
+    _tags = {...f.tagIds};
+    _includeCards = f.includeCards;
+    _cardDate = f.cardDateView;
+    _includeForecasts = f.includeForecasts;
+  });
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final active = widget.favorites.where(_isActive).firstOrNull;
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.only(bottom: 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (widget.favorites.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 6),
+                child: Text('Favoritos', style: theme.textTheme.titleMedium),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final f in widget.favorites)
+                      ChoiceChip(
+                        avatar: Icon(f.isDefault ? Icons.push_pin : Icons.star_outline, size: 18),
+                        label: Text(f.name),
+                        selected: f == active,
+                        showCheckmark: false,
+                        onSelected: (_) => _load(f),
+                      ),
+                  ],
+                ),
+              ),
+              const Divider(),
+            ],
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
               child: Text('Contas', style: theme.textTheme.titleMedium),
@@ -906,6 +1219,35 @@ class _FilterSheetState extends State<_FilterSheet> {
               title: const Text('Considerar previsões'),
               subtitle: const Text('Mostra as previsões abertas e soma o que falta abater no previsto'),
             ),
+            if (widget.tags.isNotEmpty) ...[
+              const Divider(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Tags', style: theme.textTheme.titleMedium),
+                    Text(
+                      'Só os lançamentos com alguma das tags marcadas (as compras no cartão aparecem uma a uma).',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final t in widget.tags)
+                          FilterChip(
+                            label: Text(t.name),
+                            selected: _tags.contains(t.id),
+                            onSelected: (v) => setState(() => v ? _tags.add(t.id) : _tags.remove(t.id)),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Row(
@@ -913,16 +1255,21 @@ class _FilterSheetState extends State<_FilterSheet> {
                   TextButton(
                     onPressed: () => setState(() {
                       _selected = {};
+                      _tags = {};
                       _includeCards = true;
                       _includeForecasts = widget.forecastDefault;
                     }),
                     child: const Text('Limpar'),
                   ),
                   const Spacer(),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, (_selected, _includeCards, _cardDate, _includeForecasts)),
-                    child: const Text('Aplicar'),
-                  ),
+                  if (active == null)
+                    IconButton(
+                      tooltip: 'Aplicar e salvar como favorito',
+                      onPressed: () => Navigator.pop(context, _result(save: true)),
+                      icon: const Icon(Icons.star_border),
+                    ),
+                  const SizedBox(width: 4),
+                  FilledButton(onPressed: () => Navigator.pop(context, _result()), child: const Text('Aplicar')),
                 ],
               ),
             ),

@@ -27,6 +27,28 @@ class CategoryRef {
         );
 }
 
+/// Tag (marcador livre que atravessa categorias).
+class TagRef {
+  const TagRef({required this.id, required this.name, this.color, this.count = 0});
+  final String id;
+  final String name;
+  final String? color;
+
+  /// Quantos lançamentos usam (só na lista de tags).
+  final int count;
+
+  factory TagRef.fromJson(Map<String, dynamic> j) => TagRef(
+    id: j['id'] as String,
+    name: j['name'] as String,
+    color: j['color'] as String?,
+    count: j['count'] as int? ?? 0,
+  );
+
+  static List<TagRef> listFromJson(dynamic l) => [
+    for (final t in (l as List? ?? const [])) TagRef.fromJson(t as Map<String, dynamic>),
+  ];
+}
+
 class Balance {
   const Balance({required this.realized, required this.projected});
 
@@ -115,15 +137,18 @@ class TxItem extends LedgerItem {
     this.recurrenceId,
     this.paysInvoiceId,
     this.notes,
+    this.externalName,
     this.forecast,
     this.forecastId,
     this.counterpartId,
     this.isCounterpart = false,
+    this.tags = const [],
   });
 
   @override
   final String id;
   final TxType type;
+  final List<TagRef> tags;
 
   /// Lançamento ligado: a contrapartida (se este é a origem) ou a origem (se este é a contrapartida).
   final String? counterpartId;
@@ -163,6 +188,9 @@ class TxItem extends LedgerItem {
   final String? paysInvoiceId;
   final String? notes;
 
+  /// Nome como veio da notificação do banco ou do OFX.
+  final String? externalName;
+
   bool get isFixed => recurrenceId != null;
 
   factory TxItem.fromJson(Map<String, dynamic> j) {
@@ -190,10 +218,12 @@ class TxItem extends LedgerItem {
       recurrenceId: j['recurrenceId'] as String?,
       paysInvoiceId: j['paysInvoiceId'] as String?,
       notes: j['notes'] as String?,
+      externalName: j['externalName'] as String?,
       forecast: ForecastInfo.fromJson(j['forecast']),
       forecastId: j['forecastId'] as String?,
       counterpartId: j['counterpart'] == null ? null : j['counterpart']['id'] as String?,
       isCounterpart: j['counterpart'] != null && j['counterpart']['role'] == 'counterpart',
+      tags: TagRef.listFromJson(j['tags']),
     );
   }
 }
@@ -899,7 +929,11 @@ class Dashboard {
     required this.forecastIncome,
     required this.counterpartIncome,
     required this.counterpartExpense,
+    this.budgets,
   });
+
+  /// Orçamentos do mês (null em servidor antigo).
+  final BudgetSummary? budgets;
 
   final DateTime from;
   final DateTime to;
@@ -944,8 +978,182 @@ class Dashboard {
       forecastIncome: ft(j['forecasts']['INCOME']),
       counterpartIncome: CounterpartTotals.fromJson(j['counterparts']['INCOME']),
       counterpartExpense: CounterpartTotals.fromJson(j['counterparts']['EXPENSE']),
+      budgets: j['budgets'] == null ? null : BudgetSummary.fromJson(j['budgets'] as Map<String, dynamic>),
     );
   }
+}
+
+/// Situação de um orçamento no mês.
+enum BudgetStatus { ok, pace, warning, over }
+
+BudgetStatus parseBudgetStatus(dynamic s) => switch (s) {
+  'over' => BudgetStatus.over,
+  'warning' => BudgetStatus.warning,
+  'pace' => BudgetStatus.pace,
+  _ => BudgetStatus.ok,
+};
+
+/// Orçado × gasto de uma categoria no mês.
+class BudgetRow {
+  BudgetRow({
+    required this.categoryId,
+    required this.name,
+    required this.budget,
+    required this.spent,
+    required this.realized,
+    required this.remaining,
+    required this.ratio,
+    required this.expected,
+    required this.status,
+    this.color,
+    this.icon,
+    this.history = const [],
+  });
+
+  final String categoryId;
+  final String name;
+  final String? color;
+  final String? icon;
+  final int budget;
+
+  /// Previsto (pagos + pendentes + cartão).
+  final int spent;
+  final int realized;
+  final int remaining;
+  final double ratio;
+
+  /// Quanto "deveria" ter sido gasto até hoje, no ritmo do mês.
+  final int expected;
+  final BudgetStatus status;
+  final List<MonthTotal> history;
+
+  factory BudgetRow.fromJson(Map<String, dynamic> j) => BudgetRow(
+    categoryId: j['categoryId'] as String,
+    name: j['name'] as String,
+    color: j['color'] as String?,
+    icon: j['icon'] as String?,
+    budget: j['budget'] as int,
+    spent: j['spent'] as int,
+    realized: j['realized'] as int,
+    remaining: j['remaining'] as int,
+    ratio: (j['ratio'] as num).toDouble(),
+    expected: j['expected'] as int,
+    status: parseBudgetStatus(j['status']),
+    history: [
+      for (final h in (j['history'] as List? ?? const []))
+        MonthTotal(parseDate(h['month'] as String), h['total'] as int),
+    ],
+  );
+}
+
+class BudgetTotals {
+  const BudgetTotals({
+    required this.budget,
+    required this.spent,
+    required this.realized,
+    required this.remaining,
+    required this.expected,
+  });
+  final int budget;
+  final int spent;
+  final int realized;
+  final int remaining;
+  final int expected;
+
+  factory BudgetTotals.fromJson(dynamic j) => BudgetTotals(
+    budget: j['budget'] as int,
+    spent: j['spent'] as int,
+    realized: j['realized'] as int,
+    remaining: j['remaining'] as int,
+    expected: j['expected'] as int,
+  );
+}
+
+/// Gasto de uma categoria sem orçamento.
+class UnbudgetedSpend {
+  const UnbudgetedSpend({required this.categoryId, required this.name, required this.total, this.color, this.icon});
+  final String? categoryId;
+  final String name;
+  final String? color;
+  final String? icon;
+  final int total;
+}
+
+/// Orçamentos do mês (painel e relatório).
+class BudgetSummary {
+  BudgetSummary({
+    required this.elapsed,
+    required this.totals,
+    required this.items,
+    this.from,
+    this.to,
+    this.today,
+    this.history = const [],
+    this.unbudgeted = const [],
+  });
+
+  final DateTime? from;
+  final DateTime? to;
+  final DateTime? today;
+
+  /// Fração do mês que já passou (0 a 1).
+  final double elapsed;
+  final BudgetTotals totals;
+  final List<BudgetRow> items;
+
+  /// Gasto total das categorias orçadas, mês a mês (o orçado é o atual).
+  final List<MonthTotal> history;
+  final List<UnbudgetedSpend> unbudgeted;
+
+  factory BudgetSummary.fromJson(Map<String, dynamic> j) => BudgetSummary(
+    from: j['from'] == null ? null : parseDate(j['from'] as String),
+    to: j['to'] == null ? null : parseDate(j['to'] as String),
+    today: j['today'] == null ? null : parseDate(j['today'] as String),
+    elapsed: (j['elapsed'] as num).toDouble(),
+    totals: BudgetTotals.fromJson(j['totals']),
+    items: [for (final i in j['items'] as List) BudgetRow.fromJson(i as Map<String, dynamic>)],
+    history: [
+      for (final h in (j['history'] as List? ?? const []))
+        MonthTotal(parseDate(h['month'] as String), h['total'] as int),
+    ],
+    unbudgeted: [
+      for (final u in (j['unbudgeted'] as List? ?? const []))
+        UnbudgetedSpend(
+          categoryId: u['categoryId'] as String?,
+          name: u['name'] as String,
+          color: u['color'] as String?,
+          icon: u['icon'] as String?,
+          total: u['total'] as int,
+        ),
+    ],
+  );
+}
+
+/// Totais de uma tag no período.
+class TagTotals {
+  const TagTotals({
+    required this.id,
+    required this.name,
+    required this.expense,
+    required this.income,
+    required this.count,
+    this.color,
+  });
+  final String id;
+  final String name;
+  final String? color;
+  final int expense;
+  final int income;
+  final int count;
+
+  factory TagTotals.fromJson(Map<String, dynamic> j) => TagTotals(
+    id: j['id'] as String,
+    name: j['name'] as String,
+    color: j['color'] as String?,
+    expense: j['expense'] as int,
+    income: j['income'] as int,
+    count: j['count'] as int,
+  );
 }
 
 enum SuggestionStatus { pending, accepted, dismissed, autoPaid, alreadyExists, ignored, error }

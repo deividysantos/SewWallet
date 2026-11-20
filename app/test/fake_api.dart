@@ -111,6 +111,46 @@ class FakeApi {
       {'id': 'k1', 'name': 'Compras', 'kind': 'EXPENSE', 'color': '#AD1457', 'icon': 'shopping_bag'},
       {'id': 'k2', 'name': 'Salário', 'kind': 'INCOME', 'color': '#2E7D32', 'icon': 'payments'},
     ],
+    'GET /tags': (_) => [
+      {'id': 'g1', 'name': 'viagem', 'color': '#1E88E5', 'count': 2},
+      {'id': 'g2', 'name': 'reforma', 'color': '#6D4C41', 'count': 0},
+    ],
+    'GET /budgets': (_) => [
+      {'categoryId': 'k1', 'amount': 50000},
+    ],
+    'PUT /budgets/k1': (_) => {'categoryId': 'k1', 'amount': 60000},
+    'GET /reports/budgets': (_) => {
+      'from': today,
+      'to': today,
+      'today': today,
+      'elapsed': 0.5,
+      'totals': {'budget': 50000, 'spent': 55000, 'realized': 30000, 'remaining': -5000, 'expected': 25000},
+      'items': [
+        {
+          'categoryId': 'k1',
+          'name': 'Compras',
+          'color': '#AD1457',
+          'icon': 'shopping_bag',
+          'budget': 50000,
+          'spent': 55000,
+          'realized': 30000,
+          'remaining': -5000,
+          'ratio': 1.1,
+          'expected': 25000,
+          'status': 'over',
+          'history': [
+            {'month': today, 'total': 55000},
+          ],
+        },
+      ],
+      'history': [
+        {'month': today, 'total': 40000, 'budget': 50000},
+        {'month': today, 'total': 55000, 'budget': 50000},
+      ],
+      'unbudgeted': [
+        {'categoryId': null, 'name': 'Sem categoria', 'color': null, 'icon': null, 'total': 1200},
+      ],
+    },
     'GET /transactions': (_) => {
       'from': today,
       'to': today,
@@ -396,6 +436,12 @@ class FakeApi {
           },
     'POST /suggestions/s1/accept': (_) => {...suggestion, 'status': 'ACCEPTED'},
     'POST /suggestions/s1/dismiss': (_) => {...suggestion, 'status': 'DISMISSED'},
+    'POST /suggestions/s1/confirm': (_) => {...suggestion, 'status': 'ACCEPTED'},
+    'POST /suggestions/s1/undo': (_) => suggestion,
+    'POST /merchant-aliases': (req) => {'id': 'm1', ...jsonDecode(req.body) as Map<String, dynamic>, 'renamedSuggestions': 0},
+    'GET /merchant-aliases': (_) => [
+      {'id': 'm1', 'rawName': 'PAG*JOSEDASILVA', 'name': 'Padaria do Zé'},
+    ],
     'POST /suggestions/s2/undo': (_) => {...suggestion, 'id': 's2', 'status': 'PENDING'},
     'PUT /cards/c1': (_) => {'id': 'c1'},
     'PUT /report-filters/cashflow': (req) => {'report': 'cashflow', 'params': jsonDecode(req.body)['params']},

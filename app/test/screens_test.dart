@@ -420,8 +420,8 @@ void main() {
       await tester.tap(find.byTooltip('Nova categoria'));
       await tester.pumpAndSettle();
       await tester.enterText(field('Nome'), 'Pets');
-      final pets = find.byTooltip('pets');
-      await tester.ensureVisible(pets);
+      final pets = find.byKey(const ValueKey('icon-pets'));
+      await tester.scrollUntilVisible(pets, 200, scrollable: find.byType(Scrollable).first);
       await tester.tap(pets);
       await tester.pumpAndSettle();
       await tapText(tester, 'Salvar');
@@ -668,10 +668,10 @@ void main() {
       expect(find.text('Posto Shell'), findsOneWidget);
     });
 
-    testWidgets('sugestão: criar lançamento vem preenchido e marca como aceita', (tester) async {
+    testWidgets('sugestão: editar vem preenchido e marca como aceita', (tester) async {
       final api = await pumpScreen(tester, const SuggestionsScreen());
       expect(find.textContaining('POSTO SHELL'), findsOneWidget, reason: 'mostra o texto da notificação');
-      await tapText(tester, 'Criar lançamento');
+      await tapText(tester, 'Editar');
       expect(find.text('Compra no cartão'), findsOneWidget);
       await tapText(tester, 'Salvar');
       final body = api.lastBody('POST', '/transactions');
@@ -683,9 +683,9 @@ void main() {
       expect(api.lastBody('POST', '/suggestions/s1/accept'), {'transactionId': 'tNew'});
     });
 
-    testWidgets('sugestão: descartar', (tester) async {
+    testWidgets('sugestão: recusar', (tester) async {
       final api = await pumpScreen(tester, const SuggestionsScreen());
-      await tapText(tester, 'Descartar');
+      await tapText(tester, 'Recusar');
       expect(api.calls('POST', '/suggestions/s1/dismiss'), hasLength(1));
     });
 

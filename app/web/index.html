@@ -33,7 +33,18 @@
   <title>SewWallet</title>
   <link rel="manifest" href="manifest.json">
 </head>
-<body style="background:#F4EEE3">
+<body style="background:#1F2C38;margin:0">
+  <!-- Enquanto o Flutter carrega: o logo no azul-tinta (a splash animada do app vem depois). -->
+  <div id="splash" style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+       background:linear-gradient(135deg,#2B4250,#1F2C38)">
+    <img src="icons/splash.png" width="160" height="160" alt="SewWallet">
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var s = document.getElementById('splash');
+      if (s) s.remove();
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
