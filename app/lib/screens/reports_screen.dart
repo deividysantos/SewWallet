@@ -41,6 +41,12 @@ final _reports = <_ReportEntry>[
     open: CashflowReportScreen.open,
   ),
   _ReportEntry(
+    title: 'Fluxos de caixa paralelos',
+    description: 'Um fluxo de caixa e um gráfico para cada conta selecionada, lado a lado',
+    icon: Icons.stacked_line_chart,
+    open: CashflowReportScreen.openParallel,
+  ),
+  _ReportEntry(
     title: 'Previsões',
     description: 'Previsões do mês (fixas e avulsas): quanto foi previsto, abatido e quanto ainda falta',
     icon: Icons.insights_outlined,

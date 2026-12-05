@@ -7,6 +7,9 @@ import '../models/ledger.dart';
 import '../state/catalog.dart';
 import '../state/device_features.dart';
 import '../state/notification_reader.dart';
+import '../state/offline.dart';
+import '../state/session.dart';
+import '../widgets/offline_bar.dart';
 import '../widgets/stitch.dart';
 import 'accounts_screen.dart';
 import 'cards_screen.dart';
@@ -23,9 +26,11 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _index = 0;
   StreamSubscription<String>? _actions;
+  Timer? _offlineTimer;
+  late final OfflineStore _offline;
 
   @override
   void initState() {
@@ -35,6 +40,16 @@ class _HomeShellState extends State<HomeShell> {
     context.read<Catalog>().refresh();
     // Notificações de banco que ficaram na fila do celular (sem conexão) vão agora.
     NotificationReader.flush();
+    // Modo offline: envia o que ficou na fila, e de novo quando o servidor voltar a responder.
+    WidgetsBinding.instance.addObserver(this);
+    final offline = _offline = context.read<Session>().offline;
+    offline.onBackOnline = () {
+      if (!mounted) return;
+      syncNow(context, quiet: true);
+      if (offline.queue.isEmpty) context.read<Catalog>().refresh();
+    };
+    syncNow(context, quiet: true);
+    _offlineTimer = Timer.periodic(const Duration(seconds: 30), (_) => _checkOffline());
     // Reagenda os lembretes (o Android esquece depois de uma atualização do app).
     DeviceFeatures.ensureScheduled();
     // Atalhos do widget / toque na notificação.
@@ -48,7 +63,29 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _actions?.cancel();
+    _offlineTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _offline.onBackOnline = null;
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkOffline();
+  }
+
+  /// Sem conexão: pergunta ao servidor se voltou (se sim, [OfflineStore.onBackOnline] envia e recarrega).
+  /// Com conexão e fila: envia.
+  Future<void> _checkOffline() async {
+    final session = context.read<Session>();
+    final offline = session.offline;
+    if (!offline.online) {
+      try {
+        await session.api.get('/health');
+      } catch (_) {}
+    } else if (offline.queue.any((o) => o.error == null)) {
+      await syncNow(context, quiet: true);
+    }
   }
 
   Future<void> _handleAction(String action) async {
@@ -82,6 +119,7 @@ class _HomeShellState extends State<HomeShell> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            const OfflineBar(),
             // Pesponto separando o conteúdo da barra.
             Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant),
             const SizedBox(height: 3),

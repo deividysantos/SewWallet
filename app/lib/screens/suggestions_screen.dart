@@ -4,11 +4,13 @@ import 'package:provider/provider.dart';
 import '../models/ledger.dart';
 import '../state/catalog.dart';
 import '../state/notification_reader.dart';
+import '../state/offline.dart';
 import '../state/session.dart';
 import '../theme.dart';
 import '../util/format.dart';
 import '../widgets/common.dart';
 import 'notification_settings_screen.dart';
+import 'open_finance_screen.dart';
 import 'transaction_form.dart';
 
 /// Onde o lançamento de uma sugestão vai entrar ao aceitar com um toque.
@@ -40,13 +42,23 @@ SuggestionTarget? suggestionTarget(SuggestionItem s, Catalog catalog) {
 String? missingForAccept(SuggestionItem s, SuggestionTarget? target) {
   if (s.amount == null || s.amount! <= 0) return 'A IA não achou o valor';
   if (s.type != TxType.expense && s.type != TxType.income) return 'Transferência: confira em Editar';
+  final m = s.match;
+  if (m != null) return m.missing ? 'O lançamento vinculado não existe mais: desvincule' : null;
   if (target == null) return s.cardId != null ? 'Cartão não encontrado no app' : 'Nenhuma conta cadastrada';
   return null;
 }
 
-/// Sugestões de lançamento vindas das notificações dos bancos.
-/// "Pendentes": aceitar com um toque, editar antes de criar, ou recusar. "Processadas": o que foi
-/// feito sozinho (baixa, já existia, ignorada) ou decidido, com opção de desfazer.
+/// O que acontece ao aprovar um vínculo (texto do botão e da confirmação).
+String matchApproveText(SuggestionMatch m) => switch (m.kind) {
+  SuggestionMatchKind.forecast => 'Abater da previsão',
+  SuggestionMatchKind.invoice => 'Pagar a fatura',
+  SuggestionMatchKind.transaction => m.pendingBill ? 'Dar baixa' : 'Confirmar',
+};
+
+/// Sugestões de lançamento: notificações dos bancos e transações do Open Finance.
+/// A IA procura o lançamento futuro que a movimentação é (conta a pagar/receber, previsão, fatura,
+/// compra no cartão). "Pendentes": aprovar (baixa no vinculado ou lançamento novo), desvincular,
+/// editar ou recusar; nada é feito sem aprovação. "Processadas": o que foi decidido, com desfazer.
 class SuggestionsScreen extends StatefulWidget {
   const SuggestionsScreen({super.key});
 
@@ -124,8 +136,35 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   }) async {
     setState(() => _busyId = s.id);
     final messenger = ScaffoldMessenger.of(context);
+    final session = context.read<Session>();
     try {
-      await context.read<Session>().api.post('/suggestions/${s.id}/$action', body);
+      if (action == 'confirm' || action == 'dismiss') {
+        // Aceitar e recusar funcionam sem conexão: ficam na fila e sobem depois.
+        final op = PendingOp(
+          path: '/suggestions/${s.id}/$action',
+          body: body ?? {},
+          label: s.description ?? s.merchant ?? s.title ?? 'Lançamento',
+          amount: s.amount,
+          date: s.date == null ? null : apiDate(s.date!),
+          income: s.type == TxType.income,
+          where: action == 'confirm' ? suggestionTarget(s, _catalog)?.label : null,
+        );
+        final run = await session.offline.run(session.api, op);
+        if (run.queued) {
+          if (!mounted) return;
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text('Sem conexão: $done. Envia quando voltar.'),
+                action: SnackBarAction(label: 'Desfazer', onPressed: () => session.offline.discard(op)),
+              ),
+            );
+          return;
+        }
+      } else {
+        await session.api.post('/suggestions/${s.id}/$action', body);
+      }
       // Aceitar cria lançamento; desfazer uma baixa muda saldos: recarrega tudo.
       await _catalog.refresh();
       if (!mounted) return;
@@ -154,8 +193,21 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
     }
   }
 
-  Future<void> _accept(SuggestionItem s, SuggestionTarget target) =>
-      _act(s, 'confirm', 'Lançado: ${s.description ?? s.merchant ?? 'lançamento'}', body: target.body, undoable: true);
+  Future<void> _accept(SuggestionItem s, SuggestionTarget? target) {
+    final m = s.match;
+    if (m != null) {
+      // Vínculo: o servidor usa a conta/cartão da sugestão ou do vinculado.
+      final done = switch (m.kind) {
+        SuggestionMatchKind.forecast => 'Abatido da previsão: ${m.description}',
+        SuggestionMatchKind.invoice => 'Pagamento lançado: ${m.description}',
+        SuggestionMatchKind.transaction => m.pendingBill ? 'Baixa dada: ${m.description}' : 'Confirmado: ${m.description}',
+      };
+      return _act(s, 'confirm', done, body: const {}, undoable: true);
+    }
+    return _act(s, 'confirm', 'Lançado: ${s.description ?? s.merchant ?? 'lançamento'}', body: target!.body, undoable: true);
+  }
+
+  Future<void> _unlink(SuggestionItem s) => _act(s, 'unlink', 'Desvinculado: vai virar um lançamento novo');
 
   Future<void> _edit(SuggestionItem s) async {
     final saved = await TransactionForm.open(context, suggestion: s);
@@ -163,16 +215,30 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   }
 
   Future<void> _undoAccepted(SuggestionItem s) async {
+    final name = s.transactionDescription ?? s.description ?? 'Lançamento';
+    // Vinculado a um lançamento que já existia: ele só volta a ser como era (não é excluído).
+    final linked = s.match?.kind == SuggestionMatchKind.transaction;
     final ok = await confirm(
       context,
-      title: 'Desfazer lançamento?',
-      message:
-          '"${s.transactionDescription ?? s.description ?? 'Lançamento'}" será excluído '
-          '(com todas as parcelas) e a notificação volta para as sugestões.',
+      title: linked ? 'Desfazer aprovação?' : 'Desfazer lançamento?',
+      message: linked
+          ? '"$name" volta a ser como era antes (status, data e valor) e a sugestão volta para as pendentes.'
+          : '"$name" será excluído (com todas as parcelas) e a sugestão volta para as pendentes.',
       confirmLabel: 'Desfazer',
-      destructive: true,
+      destructive: !linked,
     );
-    if (ok && mounted) await _act(s, 'undo', 'Lançamento excluído; voltou para as sugestões');
+    if (ok && mounted) {
+      await _act(s, 'undo', linked ? 'Aprovação desfeita; voltou para as sugestões' : 'Lançamento excluído; voltou para as sugestões');
+    }
+  }
+
+  /// Pendentes, sem as já decididas no celular que esperam envio (fila offline).
+  List<SuggestionItem> _visible(BuildContext context) {
+    final handled = context.watch<OfflineStore>().handledSuggestionIds;
+    return [
+      for (final s in _pending ?? const <SuggestionItem>[])
+        if (!handled.contains(s.id)) s,
+    ];
   }
 
   @override
@@ -184,6 +250,14 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
           title: const Text('Sugestões'),
           actions: [
             IconButton(
+              tooltip: 'Open Finance',
+              onPressed: () async {
+                await OpenFinanceScreen.open(context);
+                if (mounted) await _load();
+              },
+              icon: const Icon(Icons.account_balance_outlined),
+            ),
+            IconButton(
               tooltip: 'Configurar leitura de notificações',
               onPressed: () => NotificationSettingsScreen.open(context),
               icon: const Icon(Icons.settings_outlined),
@@ -191,7 +265,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
           ],
           bottom: TabBar(
             tabs: [
-              Tab(text: _pending == null || _pending!.isEmpty ? 'Pendentes' : 'Pendentes (${_pending!.length})'),
+              Tab(text: _visible(context).isEmpty ? 'Pendentes' : 'Pendentes (${_visible(context).length})'),
               const Tab(text: 'Processadas'),
             ],
           ),
@@ -206,7 +280,7 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
   }
 
   Widget _pendingList() {
-    final items = _pending!;
+    final items = _visible(context);
     final catalog = context.watch<Catalog>();
     return RefreshIndicator(
       onRefresh: () => _load(flush: true),
@@ -222,9 +296,10 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
             EmptyView(
               icon: Icons.mark_email_read_outlined,
               message: NotificationReader.supported
-                  ? 'Nenhuma sugestão. Quando um banco mandar notificação de um lançamento que não está no app, '
-                        'ele aparece aqui.'
-                  : 'Nenhuma sugestão. As notificações são lidas pelo app Android.',
+                  ? 'Nenhuma sugestão. O que o banco movimentar (notificação ou Open Finance) aparece aqui '
+                        'para você aprovar, já ligado à conta a pagar ou receber quando existir.'
+                  : 'Nenhuma sugestão. O que chegar pelo Open Finance (ou pelas notificações, no Android) '
+                        'aparece aqui para você aprovar.',
             ),
           for (final s in items)
             if (s.status == SuggestionStatus.error)
@@ -251,6 +326,38 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
 
   Widget _pendingCard(SuggestionItem s, SuggestionTarget? target) {
     final missing = missingForAccept(s, target);
+    final m = s.match;
+    if (m != null) {
+      // Vinculado pela IA: aprovar dá baixa/abate/paga; desvincular vira lançamento novo.
+      return _SuggestionCard(
+        s: s,
+        busy: _busyId == s.id,
+        missing: missing,
+        actions: [
+          TextButton(
+            key: ValueKey('dismiss-${s.id}'),
+            style: TextButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 4)),
+            onPressed: () => _act(s, 'dismiss', 'Recusada', undoable: true),
+            child: const Text('Recusar'),
+          ),
+          OutlinedButton.icon(
+            key: ValueKey('unlink-${s.id}'),
+            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
+            onPressed: () => _unlink(s),
+            icon: const Icon(Icons.link_off, size: 18),
+            label: const Text('Desvincular'),
+          ),
+          FilledButton.icon(
+            key: ValueKey('accept-${s.id}'),
+            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10)),
+            onPressed: missing == null ? () => _accept(s, target) : null,
+            icon: const Icon(Icons.check, size: 18),
+            label: Text(matchApproveText(m), maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+        actionFlex: const [3, 4, 4],
+      );
+    }
     return _SuggestionCard(
       s: s,
       busy: _busyId == s.id,
@@ -297,7 +404,12 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
               busy: _busyId == s.id,
               actions: [
                 if (s.status == SuggestionStatus.accepted)
-                  TextButton(onPressed: () => _undoAccepted(s), child: const Text('Desfazer lançamento'))
+                  TextButton(
+                    onPressed: () => _undoAccepted(s),
+                    child: Text(
+                      s.match?.kind == SuggestionMatchKind.transaction ? 'Desfazer aprovação' : 'Desfazer lançamento',
+                    ),
+                  )
                 else
                   TextButton(
                     onPressed: () => _act(
@@ -320,7 +432,14 @@ class _SuggestionsScreenState extends State<SuggestionsScreen> {
 /// Resumo de uma sugestão: o lançamento como vai ficar (nome, valor, data, conta/cartão,
 /// categoria) em destaque; a notificação original fica recolhida.
 class _SuggestionCard extends StatefulWidget {
-  const _SuggestionCard({required this.s, required this.busy, required this.actions, this.target, this.missing, this.actionFlex});
+  const _SuggestionCard({
+    required this.s,
+    required this.busy,
+    required this.actions,
+    this.target,
+    this.missing,
+    this.actionFlex,
+  });
   final SuggestionItem s;
   final bool busy;
   final List<Widget> actions;
@@ -349,11 +468,71 @@ class _SuggestionCardState extends State<_SuggestionCard> {
     SuggestionStatus.error => 'Erro: ${s.reason ?? 'não processada'}',
     SuggestionStatus.autoPaid => 'Baixa automática: ${s.transactionDescription ?? 'lançamento'} marcado como pago',
     SuggestionStatus.alreadyExists => 'Já existia: ${s.transactionDescription ?? 'lançamento'}',
+    SuggestionStatus.duplicate => s.reason ?? 'Mesma movimentação da outra origem',
     SuggestionStatus.ignored => 'Ignorada: ${s.reason ?? 'não é movimentação'}',
-    SuggestionStatus.accepted =>
-      'Lançamento criado${s.transactionDescription == null ? '' : ': ${s.transactionDescription}'}',
+    SuggestionStatus.accepted => switch (s.match?.kind) {
+      SuggestionMatchKind.transaction => 'Aprovada: ${s.transactionDescription ?? s.match!.description} (vinculado)',
+      SuggestionMatchKind.forecast => 'Lançado abatendo a previsão ${s.match!.description}',
+      SuggestionMatchKind.invoice => 'Pagamento lançado: ${s.match!.description}',
+      null => 'Lançamento criado${s.transactionDescription == null ? '' : ': ${s.transactionDescription}'}',
+    },
     SuggestionStatus.dismissed => 'Recusada',
   };
+
+  /// "Vinculado a": o lançamento que a IA achou, com o motivo (pendente).
+  Widget _matchBox(BuildContext context, SuggestionMatch m) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final muted = theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final what = switch (m.kind) {
+      SuggestionMatchKind.forecast => 'Previsão',
+      SuggestionMatchKind.invoice => 'Fatura',
+      SuggestionMatchKind.transaction => switch (m.status) {
+        'PENDING' => 'A pagar/receber',
+        _ => s.cardId != null ? 'Compra já lançada' : 'Já lançado (pago)',
+      },
+    };
+    final details = [
+      what,
+      if (m.amount > 0) m.kind == SuggestionMatchKind.forecast ? 'resta ${money(m.amount)}' : money(m.amount),
+      if (m.date != null) (m.pendingBill ? 'vence ${shortDate(m.date!)}' : shortDate(m.date!)),
+    ].join(' · ');
+    final diff = m.kind == SuggestionMatchKind.transaction && m.amount > 0 && s.amount != null && s.amount != m.amount;
+    final unsure = m.confidence != null && m.confidence! < 0.6;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: m.missing ? scheme.error : scheme.primary.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.link, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Vinculado a: ${m.description}',
+                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(details, style: muted),
+          if (diff && m.pendingBill)
+            Text('Ao dar baixa, o valor passa a ${money(s.amount!)} (o que o banco movimentou)', style: muted),
+          if (m.reason != null) Text('IA: ${m.reason}', style: muted?.copyWith(fontStyle: FontStyle.italic)),
+          if (unsure) Text('A IA não teve certeza: confira antes de aprovar', style: muted?.copyWith(color: scheme.tertiary)),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -376,7 +555,8 @@ class _SuggestionCardState extends State<_SuggestionCard> {
     final muted = theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     // O nome cru só aparece se for diferente do que vai ficar no lançamento.
     final showRaw = s.merchant != null && s.merchant!.trim().toLowerCase() != title.trim().toLowerCase();
-    final unsure = _isPending && s.confidence != null && s.confidence! < 0.6;
+    // Confiança da categoria (com vínculo, a categoria é a do lançamento vinculado).
+    final unsure = _isPending && s.match == null && s.confidence != null && s.confidence! < 0.6;
 
     Widget fact(IconData icon, String text, {Color? tint, String? hint}) => Row(
       mainAxisSize: MainAxisSize.min,
@@ -453,9 +633,14 @@ class _SuggestionCardState extends State<_SuggestionCard> {
               const SizedBox(height: 4),
               fact(Icons.help_outline, 'A IA não teve certeza: confira antes de aceitar', tint: scheme.tertiary),
             ],
+            if (_isPending && s.match != null) ...[const SizedBox(height: 8), _matchBox(context, s.match!)],
             if (widget.missing != null) ...[
               const SizedBox(height: 4),
-              fact(Icons.info_outline, '${widget.missing}: use Editar', tint: scheme.error),
+              fact(
+                Icons.info_outline,
+                s.match != null ? widget.missing! : '${widget.missing}: use Editar',
+                tint: scheme.error,
+              ),
             ],
             const SizedBox(height: 6),
             InkWell(
@@ -469,11 +654,17 @@ class _SuggestionCardState extends State<_SuggestionCard> {
                   children: [
                     Row(
                       children: [
-                        Icon(Icons.notifications_none, size: 14, color: scheme.onSurfaceVariant),
+                        Icon(
+                          s.openFinance ? Icons.account_balance_outlined : Icons.notifications_none,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
-                            '${s.appName ?? s.app}${s.title == null ? '' : ' · ${s.title}'}',
+                            s.openFinance
+                                ? 'Open Finance · ${s.appName ?? 'banco'}${s.title == null ? '' : ' · ${s.title}'}'
+                                : '${s.appName ?? s.app}${s.title == null ? '' : ' · ${s.title}'}',
                             style: muted,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

@@ -15,24 +15,101 @@ import {
   ownedSuggestion,
   processSuggestion,
   undoSuggestion,
+  unlinkSuggestion,
 } from '../services/suggestions';
+import { refLabel } from '../services/invoices';
 
-/** Sugestões de lançamento a partir das notificações dos bancos (lidas no celular). */
+/**
+ * Sugestões de lançamento: notificações dos bancos (lidas no celular) e transações do Open
+ * Finance. A IA vincula ao lançamento futuro, quando existe; o usuário sempre aprova.
+ */
 export const suggestionsRouter = Router();
+
+/** Resumo do que a IA vinculou (para o usuário conferir antes de aprovar). */
+interface MatchDto {
+  kind: string;
+  id: string;
+  description: string;
+  amount: number;
+  date: string;
+  status: string | null;
+  reason: string | null;
+  confidence: number | null;
+  /** O vinculado foi excluído/pago por fora: aprovar não funciona, só desvincular. */
+  missing: boolean;
+}
+
+async function matchDtos(rows: Suggestion[]): Promise<Map<string, MatchDto>> {
+  const linked = rows.filter((r) => r.matchKind && r.matchId);
+  const txIds = linked.filter((r) => r.matchKind === 'TRANSACTION' || r.matchKind === 'FORECAST').map((r) => r.matchId!);
+  const invIds = linked.filter((r) => r.matchKind === 'INVOICE').map((r) => r.matchId!);
+  const [txs, invs] = await Promise.all([
+    txIds.length
+      ? prisma.transaction.findMany({
+          where: { id: { in: txIds } },
+          select: {
+            id: true,
+            description: true,
+            date: true,
+            amount: true,
+            status: true,
+            isForecast: true,
+            abatements: { select: { amount: true } },
+          },
+        })
+      : [],
+    invIds.length
+      ? prisma.invoice.findMany({ where: { id: { in: invIds } }, include: { card: { select: { name: true } } } })
+      : [],
+  ]);
+  const txById = new Map(txs.map((t) => [t.id, t]));
+  const invById = new Map(invs.map((i) => [i.id, i]));
+  const out = new Map<string, MatchDto>();
+  for (const s of linked) {
+    const common = { kind: s.matchKind!, id: s.matchId!, reason: s.matchReason, confidence: s.matchConfidence };
+    if (s.matchKind === 'INVOICE') {
+      const inv = invById.get(s.matchId!);
+      out.set(s.id, {
+        ...common,
+        description: inv ? `Fatura ${inv.card.name} ${refLabel(inv.refMonth)}` : 'Fatura',
+        amount: 0,
+        date: inv ? fromDate(inv.dueDate) : '',
+        status: null,
+        missing: !inv,
+      });
+      continue;
+    }
+    const t = txById.get(s.matchId!);
+    const remaining = t?.isForecast ? Math.max(0, t.amount - t.abatements.reduce((a, b) => a + b.amount, 0)) : t?.amount;
+    out.set(s.id, {
+      ...common,
+      description: t?.description ?? 'Lançamento excluído',
+      amount: remaining ?? 0,
+      date: t ? fromDate(t.date) : '',
+      status: t ? (t.isForecast ? 'FORECAST' : t.status) : null,
+      missing: !t,
+    });
+  }
+  return out;
+}
 
 async function toDto(rows: Suggestion[]) {
   const txIds = rows.map((r) => r.transactionId).filter((x): x is string => !!x);
-  const txs = txIds.length
-    ? await prisma.transaction.findMany({
-        where: { id: { in: txIds } },
-        select: { id: true, description: true, date: true, amount: true, status: true },
-      })
-    : [];
+  const [txs, matches] = await Promise.all([
+    txIds.length
+      ? prisma.transaction.findMany({
+          where: { id: { in: txIds } },
+          select: { id: true, description: true, date: true, amount: true, status: true },
+        })
+      : [],
+    matchDtos(rows),
+  ]);
   const byId = new Map(txs.map((t) => [t.id, t]));
   return rows.map((s) => {
     const t = s.transactionId ? byId.get(s.transactionId) : undefined;
     return {
       id: s.id,
+      source: s.source,
       status: s.status,
       reason: s.reason,
       app: s.app,
@@ -51,6 +128,7 @@ async function toDto(rows: Suggestion[]) {
       categoryId: s.categoryId,
       installments: s.installments,
       confidence: s.confidence,
+      match: matches.get(s.id) ?? null,
       transaction: t ? { id: t.id, description: t.description, date: fromDate(t.date), amount: t.amount, status: t.status } : null,
     };
   });
@@ -64,8 +142,8 @@ suggestionsRouter.post('/notifications', async (req, res) => {
 });
 
 /**
- * pending: sugestões esperando decisão (e as que deram erro na IA).
- * processed: o que foi feito sozinho, aceito, descartado ou ignorado nos últimos 30 dias.
+ * pending: sugestões esperando aprovação (com ou sem vínculo) e as que deram erro na IA.
+ * processed: aprovadas, recusadas, ignoradas ou juntadas nos últimos 30 dias.
  */
 suggestionsRouter.get('/', async (req, res) => {
   const { view } = parse(z.object({ view: z.enum(['pending', 'processed']).default('pending') }), req.query);
@@ -74,7 +152,7 @@ suggestionsRouter.get('/', async (req, res) => {
       ? { userId: req.userId, status: { in: ['PENDING', 'ERROR'] } }
       : {
           userId: req.userId,
-          status: { in: ['AUTO_PAID', 'ALREADY_EXISTS', 'IGNORED', 'ACCEPTED', 'DISMISSED'] },
+          status: { in: ['AUTO_PAID', 'ALREADY_EXISTS', 'IGNORED', 'ACCEPTED', 'DISMISSED', 'DUPLICATE'] },
           updatedAt: { gte: toDate(addDays(today(), -30)) },
         };
   const rows = await prisma.suggestion.findMany({ where, orderBy: { postedAt: 'desc' }, take: 200 });
@@ -91,10 +169,15 @@ suggestionsRouter.post('/:id/accept', async (req, res) => {
   res.json((await toDto([await acceptSuggestion(req.userId, req.params.id, transactionId ?? null)]))[0]);
 });
 
-/** Aceitar com um toque: cria o lançamento com os dados da sugestão. */
+/** Aprovar com um toque: baixa no vinculado, ou cria o lançamento com os dados da sugestão. */
 suggestionsRouter.post('/:id/confirm', async (req, res) => {
   const body = parse(confirmSchema, req.body ?? {});
   res.json((await toDto([await confirmSuggestion(req.userId, req.params.id, body, today())]))[0]);
+});
+
+/** O vínculo da IA está errado: vira lançamento novo (categorizado). */
+suggestionsRouter.post('/:id/unlink', async (req, res) => {
+  res.json((await toDto([await unlinkSuggestion(req.userId, req.params.id, today())]))[0]);
 });
 
 suggestionsRouter.post('/:id/dismiss', async (req, res) => {

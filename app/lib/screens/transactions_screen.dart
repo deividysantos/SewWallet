@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../util/format.dart';
 import '../widgets/common.dart';
 import '../widgets/new_transaction_fab.dart';
+import '../widgets/offline_bar.dart';
 import '../widgets/stitch.dart';
 import '../widgets/tag_picker.dart';
 import 'card_detail_screen.dart';
@@ -208,7 +209,8 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       f.accountIds.isEmpty
           ? 'Todas as contas'
           : f.accountIds.map((id) => _catalog.account(id)?.name).whereType<String>().join(', '),
-      if (f.tagIds.isNotEmpty) f.tagIds.map((id) => _catalog.tag(id)?.name).whereType<String>().map((n) => '#$n').join(' '),
+      if (f.tagIds.isNotEmpty)
+        f.tagIds.map((id) => _catalog.tag(id)?.name).whereType<String>().map((n) => '#$n').join(' '),
       f.cardDateView == CardDateView.invoice ? 'cartão pela fatura' : 'cartão pela compra',
       if (f.cardDateView == CardDateView.purchase && !f.includeCards) 'sem compras no cartão',
       f.includeForecasts ? 'com previsões' : 'sem previsões',
@@ -317,6 +319,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     try {
       await context.read<Session>().api.patch('/transactions/${t.id}/status', {'status': t.paid ? 'PENDING' : 'PAID'});
       await _catalog.refresh(); // recarrega esta lista e os saldos das contas
+      // A API passa o lançamento pago em outro dia para hoje (e devolve a data ao desmarcar).
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final day = DateTime(t.date.year, t.date.month, t.date.day);
+      if (!t.paid && day != today && mounted) _snack('Pago hoje: saiu de ${shortDate(day)} para ${shortDate(today)}');
     } catch (e) {
       _snack(e.toString());
     } finally {
@@ -529,8 +536,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SizedBox(height: 2, child: _loading ? const LinearProgressIndicator() : null),
-            if (context.watch<AppSettings>().filterFavorites case final favs when favs.isNotEmpty)
-              _favoritesBar(favs),
+            if (context.watch<AppSettings>().filterFavorites case final favs when favs.isNotEmpty) _favoritesBar(favs),
             if (_tagFilter.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -552,6 +558,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                 ),
               ),
             _SummaryCard(page: page),
+            const PendingSection(),
             if (page.days.every((d) => d.items.isEmpty))
               Padding(
                 padding: const EdgeInsets.all(32),

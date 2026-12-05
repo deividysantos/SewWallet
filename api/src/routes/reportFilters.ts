@@ -6,7 +6,7 @@ import { parse } from '../lib/http';
 /** Filtro preferido de cada relatório (um por relatório e usuário). */
 export const reportFiltersRouter = Router();
 
-const reportKey = z.enum(['cashflow', 'categories', 'forecasts', 'counterparts', 'dashboard']);
+const reportKey = z.enum(['cashflow', 'cashflow_parallel', 'categories', 'forecasts', 'counterparts', 'dashboard']);
 const paramsSchema = z
   .record(z.string(), z.unknown())
   .refine((v) => JSON.stringify(v).length <= 4000, 'Filtro grande demais');

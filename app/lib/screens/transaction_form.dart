@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/ledger.dart';
 import '../state/catalog.dart';
+import '../state/offline.dart';
 import '../state/session.dart';
 import '../theme.dart';
 import '../util/format.dart';
@@ -125,6 +126,26 @@ class _TransactionFormState extends State<TransactionForm> {
   bool get _chooseType => !_isEdit && widget.type == null && widget.abate == null && !widget.card;
   bool get _isGrouped => _existing?.recurrenceId != null || _existing?.installmentNumber != null;
   bool get _canAbate => !_isForecast && _type != TxType.transfer && _repeat == _Repeat.none;
+
+  /// Lançamento novo (despesa/receita): dá para trocar entre conta e cartão. Útil quando a IA
+  /// confundiu débito em conta com compra no cartão numa sugestão.
+  bool _canSwitchCard(Catalog catalog) =>
+      !_isEdit && widget.abate == null && _type != TxType.transfer && catalog.activeCards.isNotEmpty;
+
+  void _setOnCard(bool v) {
+    final catalog = context.read<Catalog>();
+    setState(() {
+      _onCard = v;
+      if (v && catalog.card(_cardId) == null) _cardId = catalog.activeCards.firstOrNull?.id;
+      if (!v && catalog.account(_accountId) == null) _accountId = catalog.activeAccounts.firstOrNull?.id;
+      // Parcelas que vieram da notificação: ao ir para o cartão, já entram parceladas.
+      final s = widget.suggestion;
+      if (v && _repeat == _Repeat.none && !_isForecast && s?.installments != null && s!.installments! >= 2) {
+        _repeat = _Repeat.installments;
+        _installments.text = '${s.installments}';
+      }
+    });
+  }
 
   DateTime get _today {
     final n = DateTime.now();
@@ -353,6 +374,7 @@ class _TransactionFormState extends State<TransactionForm> {
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     final api = context.read<Session>().api;
+    final offline = context.read<Session>().offline;
     final catalog = context.read<Catalog>();
     final cents = textToCents(_amount.text);
 
@@ -395,15 +417,40 @@ class _TransactionFormState extends State<TransactionForm> {
           if (_repeat == _Repeat.fixed)
             'recurrence': {'frequency': _frequency, if (_endDate != null) 'endDate': apiDate(_endDate!)},
         };
-        final res = await api.post('/transactions', body) as Map<String, dynamic>;
+        // Sem conexão, vai para a fila do celular e sobe quando o servidor voltar.
+        final s = widget.suggestion;
+        final run = await offline.run(
+          api,
+          PendingOp(
+            path: '/transactions',
+            body: body,
+            label: _description.text.trim(),
+            amount: cents,
+            date: apiDate(_date),
+            income: _type == TxType.income,
+            where: _type == TxType.transfer
+                ? 'Transferência'
+                : _onCard
+                ? catalog.card(_cardId)?.name
+                : catalog.account(_accountId)?.name,
+            acceptSuggestionId: s?.id,
+          ),
+        );
+        if (run.queued) {
+          if (!mounted) return;
+          showSnack(
+            context,
+            _closeForecast
+                ? 'Sem conexão: guardado no celular, envia quando voltar. Encerre a previsão depois.'
+                : 'Sem conexão: guardado no celular, envia sozinho quando voltar',
+          );
+          Navigator.pop(context, true);
+          return;
+        }
+        final res = run.response as Map<String, dynamic>;
         final count = res['count'] as int;
         if (count > 1) message = _isForecast ? '$count previsões criadas' : '$count lançamentos criados';
-        final s = widget.suggestion;
-        if (s != null) {
-          final created = (res['transactions'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
-          await api.post('/suggestions/${s.id}/accept', {'transactionId': created.firstOrNull?['id']});
-          message ??= 'Lançamento criado a partir da notificação';
-        }
+        if (s != null) message ??= 'Lançamento criado a partir da notificação';
       }
       if (_closeForecast && _forecastId != null) {
         await api.patch('/transactions/$_forecastId/forecast-state', {'state': 'CLOSED'});
@@ -562,6 +609,23 @@ class _TransactionFormState extends State<TransactionForm> {
                           : 'Conta',
                       icon: _onCard ? Icons.credit_card : Icons.account_balance_outlined,
                       children: [
+                        if (_canSwitchCard(catalog)) ...[
+                          SegmentedButton<bool>(
+                            key: const ValueKey('onCardSwitch'),
+                            segments: const [
+                              ButtonSegment(
+                                value: false,
+                                label: Text('Conta'),
+                                icon: Icon(Icons.account_balance_outlined),
+                              ),
+                              ButtonSegment(value: true, label: Text('Cartão'), icon: Icon(Icons.credit_card)),
+                            ],
+                            selected: {_onCard},
+                            onSelectionChanged: (s) => _setOnCard(s.first),
+                            showSelectedIcon: false,
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         if (_type == TxType.transfer) ...[
                           _OptionPicker(
                             key: const ValueKey('from'),

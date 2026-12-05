@@ -103,9 +103,13 @@ Valores em **centavos** (inteiros) e datas em `AAAA-MM-DD`. Tudo exige
 | `GET /reports/categories`, `GET /reports/categories/detail` | Por categoria: `kind`, `basis`, `cardDate`, `from`, `to`, `forecasts` |
 | `GET /reports/dashboard` | Painel do mês (`month`): saldos, receitas/despesas previsto × realizado, maiores categorias, faturas e limites, previsões e contrapartidas. Filtros: `accountIds`, `forecasts`, `counterparts` (false tira os pares origem + contrapartida dos totais) |
 | `GET /reports/counterparts` | Contrapartidas do mês (pela data da contrapartida), com a origem de cada uma e totais pendente × quitado. Filtros: `accountIds` (conta da contrapartida), `cardIds` (cartão da origem), `type`, `status=PENDING\|PAID\|all` |
-| `POST /suggestions/notifications` | O celular envia uma notificação de banco (`app`, `appName`, `title`, `text`, `postedAt`, `key`); a IA interpreta e a API dá baixa, ignora ou cria sugestão |
-| `GET /suggestions?view=pending\|processed`, `GET /suggestions/count` | Sugestões esperando decisão (e erros da IA) / o que foi processado nos últimos 30 dias |
-| `POST /suggestions/:id/accept\|dismiss\|undo\|retry` | Aceitar (com `transactionId` criado), descartar, desfazer (volta a baixa para pendente) ou reprocessar |
+| `POST /suggestions/notifications` | O celular envia uma notificação de banco (`app`, `appName`, `title`, `text`, `postedAt`, `key`); a IA interpreta, vincula (se achar) e cria a sugestão pendente |
+| `GET /suggestions?view=pending\|processed`, `GET /suggestions/count` | Sugestões esperando aprovação (e erros da IA), com `source` e `match` (vínculo proposto) / o que foi decidido nos últimos 30 dias |
+| `POST /suggestions/:id/confirm` | Aprovar: com vínculo, dá baixa / abate a previsão / paga a fatura; sem vínculo, cria o lançamento |
+| `POST /suggestions/:id/accept\|dismiss\|unlink\|undo\|retry` | Aceitar (com `transactionId` criado no formulário), recusar, desvincular (vira lançamento novo, categorizado), desfazer ou reprocessar |
+| `GET /open-finance`, `POST /open-finance/items`, `POST /open-finance/items/:id/refresh`, `DELETE /open-finance/items/:id` | Conexões da Pluggy (cadastrar pelo `itemId`, ler as contas de novo, remover) |
+| `PATCH /open-finance/accounts/:id` | Ligar a conta/cartão do banco a uma conta (`accountId`) ou cartão (`cardId`) do app; `syncFrom` = ler a partir de |
+| `POST /open-finance/sync` | Buscar agora as transações novas (além da busca periódica) |
 | `GET /report-filters`, `PUT/DELETE /report-filters/:report` | Filtro preferido de cada relatório (`dashboard`, `cashflow`, `categories`, `forecasts`, `counterparts`), sem o período |
 | `GET /reports/forecasts` | Previsões do mês (`month`), com previsto/abatido/restante, fixas × avulsas e abatimentos. Filtros: `accountIds`, `cardIds`, `type`, `state=OPEN\|CLOSED\|EXPIRED\|all` |
 | `GET/POST/PUT/DELETE /tags` | Tags (com quantos lançamentos usam cada uma). Lançamentos recebem `tagIds` no `POST`/`PUT /transactions`; `GET /transactions?tagIds=` filtra |
@@ -166,10 +170,34 @@ Valores em **centavos** (inteiros) e datas em `AAAA-MM-DD`. Tudo exige
   - A IA (`AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` no `.env.prod`; padrão DeepSeek `deepseek-flash`,
     qualquer API no formato da OpenAI serve) extrai tipo, valor, data, conta/cartão (pelo final do
     cartão, cadastrado no cartão) e categoria (aprendendo com os lançamentos recentes).
-  - Mesmo tipo e valor exato (notificações): pendente em conta no mesmo dia (ou até 10 dias de distância) recebe
-    baixa; já pago, ou compra igual no cartão (±1 dia), é ignorado; senão vira **sugestão** (Início →
-    ✨). Dois candidatos igualmente perto não são escolhidos sozinhos. Tudo pode ser desfeito na aba
-    Processadas. O texto das notificações dos apps marcados vai para o serviço de IA.
+  - Depois vem o mesmo **vínculo pela IA** do Open Finance (abaixo): nada recebe baixa sozinho, tudo
+    vira **sugestão** para aprovar (Início → ✨). O texto das notificações dos apps marcados vai para
+    o serviço de IA.
+- **Open Finance** (Pluggy; Configurações → Open Finance, ou o 🏦 na tela de Sugestões):
+  - Credenciais `PLUGGY_CLIENT_ID` / `PLUGGY_CLIENT_SECRET` no `.env.prod` (painel da Pluggy). O banco é
+    conectado na Pluggy (ex.: Meu Pluggy) e cadastrado no app pelo **item id**; cada conta/cartão do
+    banco é ligado a uma conta/cartão do app (sem ligação, não sincroniza).
+  - A API busca as transações novas a cada `OPEN_FINANCE_SYNC_MINUTES` (padrão 60; a API fica atrás do
+    Tailscale, então não há webhook) e no botão ⟳. Só as confirmadas pelo banco (`POSTED`) e a partir
+    do "ler a partir de" (padrão: 7 dias antes de conectar). A mesma transação nunca entra duas vezes.
+  - Conta: valor negativo = saída. Cartão: positivo = compra, negativo = estorno; o "pagamento recebido"
+    da fatura no cartão é ignorado (entra pelo débito na conta). 1ª parcela de compra parcelada vira a
+    compra inteira (o app cria as parcelas); as outras parcelas se vinculam às já lançadas.
+- **Vínculo pela IA** (notificações e Open Finance), uma chamada por movimentação:
+  1. Candidatos do mesmo tipo: a pagar/receber **pendentes** (de 45 dias antes a 15 depois, valor ±30%),
+     **já pagos** iguais (±3 dias, ex.: lançado à mão), **previsões** abertas, **faturas** dos cartões
+     pagos pela conta (saídas), **compras no cartão** já lançadas (±5 dias ou a mesma parcela) e a mesma
+     movimentação pendente na **outra origem**. Já vinculados a outra sugestão ou com id de extrato
+     ficam de fora. Sem candidatos, a IA nem é chamada.
+  2. A IA escolhe no máximo um (ids curtos `c1`, `c2`... — não inventa id real) e diz o motivo.
+  3. Sem vínculo: a IA categoriza (Open Finance; a notificação já vem categorizada).
+  4. **Sempre** fica pendente para aprovação. Aprovar: pendente recebe baixa no dia e pelo **valor do
+     banco** (a data original fica guardada); já pago / compra no cartão só é confirmado; previsão
+     recebe um lançamento que a abate; fatura recebe o pagamento. "Desvincular" vira lançamento novo.
+     Desfazer a aprovação volta o vinculado exatamente como era.
+  - Notificação e Open Finance da mesma movimentação viram uma só: fica a do Open Finance (com o id do
+    banco), herdando descrição, categoria e vínculo da notificação; a outra vai para Processadas como
+    "juntada".
 - **Tags**: marcadores livres (ex.: "viagem") que juntam lançamentos de categorias diferentes.
   Parcelas e ocorrências de fixos recebem as mesmas tags; editar com "este e os próximos"/"todos"
   troca as tags do grupo. Filtro na aba Lançamentos e relatório "Por tag".

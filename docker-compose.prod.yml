@@ -40,6 +40,10 @@ services:
       AI_API_KEY: ${AI_API_KEY:-}
       AI_BASE_URL: ${AI_BASE_URL:-https://api.deepseek.com}
       AI_MODEL: ${AI_MODEL:-deepseek-flash}
+      # Open Finance (Pluggy): vazio = desligado.
+      PLUGGY_CLIENT_ID: ${PLUGGY_CLIENT_ID:-}
+      PLUGGY_CLIENT_SECRET: ${PLUGGY_CLIENT_SECRET:-}
+      OPEN_FINANCE_SYNC_MINUTES: ${OPEN_FINANCE_SYNC_MINUTES:-60}
       TZ: America/Sao_Paulo
       PORT: "3000"
     ports:

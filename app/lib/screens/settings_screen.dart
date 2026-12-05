@@ -8,6 +8,7 @@ import 'budgets_screen.dart';
 import 'categories_screen.dart';
 import 'merchant_aliases_screen.dart';
 import 'notification_settings_screen.dart';
+import 'open_finance_screen.dart';
 import 'reminder_settings_screen.dart';
 import 'saved_filters_screen.dart';
 import 'tags_screen.dart';
@@ -103,9 +104,16 @@ class SettingsScreen extends StatelessWidget {
           ListTile(
             leading: const Icon(Icons.notifications_active_outlined),
             title: const Text('Notificações dos bancos'),
-            subtitle: const Text('Ler notificações e sugerir ou dar baixa em lançamentos'),
+            subtitle: const Text('Ler notificações e sugerir lançamentos (ou baixas) para aprovar'),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => NotificationSettingsScreen.open(context),
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_balance_outlined),
+            title: const Text('Open Finance'),
+            subtitle: const Text('Bancos conectados pela Pluggy: transações novas viram sugestões'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => OpenFinanceScreen.open(context),
           ),
           ListTile(
             leading: const Icon(Icons.storefront_outlined),

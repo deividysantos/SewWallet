@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -452,6 +453,31 @@ void main() {
     });
   });
 
+  testWidgets('fluxos paralelos: um fluxo e um gráfico por conta, sem a tabela', (tester) async {
+    final api = await pumpScreen(tester, const CashflowReportScreen(parallel: true));
+    expect(find.text('Fluxos paralelos'), findsOneWidget);
+
+    // Nenhuma marcada: uma consulta para cada conta ativa, cada uma só com a sua conta.
+    final ids = api.calls('GET', '/reports/cashflow').map((c) => c.url.queryParameters['accountIds']).toSet();
+    expect(ids, {'a1', 'a2'});
+    expect(find.byKey(const ValueKey('flow-a1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('flow-a2')), findsOneWidget);
+    expect(find.byType(LineChart), findsNWidgets(2));
+    expect(find.text('Período'), findsNothing, reason: 'sem o detalhamento por período');
+
+    await tester.tap(find.byTooltip('Mostrar filtros'));
+    await tester.pumpAndSettle();
+    final before = api.calls('GET', '/reports/cashflow').length;
+    await tapText(tester, 'Todas as contas');
+    await tapText(tester, 'Itaú');
+    await tapText(tester, 'Aplicar');
+    final after = api.calls('GET', '/reports/cashflow').skip(before).toList();
+    expect(after, hasLength(1));
+    expect(after.single.url.queryParameters['accountIds'], 'a2');
+    expect(find.byKey(const ValueKey('flow-a1')), findsNothing);
+    expect(find.byKey(const ValueKey('flow-a2')), findsOneWidget);
+  });
+
   testWidgets('relatórios: filtro por conta', (tester) async {
     final api = await pumpScreen(tester, const CashflowReportScreen());
     await tester.tap(find.byTooltip('Mostrar filtros'));
@@ -483,6 +509,7 @@ void main() {
     await tester.tap(find.byTooltip('Pendente — marcar como pago'));
     await tester.pumpAndSettle();
     expect(api.lastBody('PATCH', '/transactions/t1/status'), {'status': 'PAID'});
+    expect(find.textContaining('Pago hoje'), findsNothing, reason: 'o lançamento já era de hoje: a data não muda');
   });
 
   testWidgets('configurações: compras no cartão pela data do pagamento', (tester) async {

@@ -1156,19 +1156,80 @@ class TagTotals {
   );
 }
 
-enum SuggestionStatus { pending, accepted, dismissed, autoPaid, alreadyExists, ignored, error }
+enum SuggestionStatus { pending, accepted, dismissed, autoPaid, alreadyExists, duplicate, ignored, error }
 
 SuggestionStatus parseSuggestionStatus(dynamic s) => switch (s) {
   'ACCEPTED' => SuggestionStatus.accepted,
   'DISMISSED' => SuggestionStatus.dismissed,
   'AUTO_PAID' => SuggestionStatus.autoPaid,
   'ALREADY_EXISTS' => SuggestionStatus.alreadyExists,
+  'DUPLICATE' => SuggestionStatus.duplicate,
   'IGNORED' => SuggestionStatus.ignored,
   'ERROR' => SuggestionStatus.error,
   _ => SuggestionStatus.pending,
 };
 
-/// Notificação de banco lida no celular e interpretada pela IA.
+/// O que a IA vinculou: lançamento (a pagar/receber, já pago ou compra no cartão), previsão ou fatura.
+enum SuggestionMatchKind { transaction, forecast, invoice }
+
+/// Vínculo proposto pela IA, esperando aprovação.
+class SuggestionMatch {
+  SuggestionMatch({
+    required this.kind,
+    required this.id,
+    required this.description,
+    required this.amount,
+    this.date,
+    this.status,
+    this.reason,
+    this.confidence,
+    this.missing = false,
+  });
+
+  final SuggestionMatchKind kind;
+  final String id;
+  final String description;
+
+  /// Lançamento: valor. Previsão: o que falta abater. Fatura: 0 (não informado).
+  final int amount;
+  final DateTime? date;
+
+  /// PENDING, PAID ou FORECAST.
+  final String? status;
+  final String? reason;
+  final double? confidence;
+
+  /// O vinculado foi excluído: só dá para desvincular.
+  final bool missing;
+
+  bool get pendingBill => kind == SuggestionMatchKind.transaction && status == 'PENDING';
+
+  static SuggestionMatch? fromJson(dynamic j) {
+    if (j is! Map) return null;
+    final kind = switch (j['kind']) {
+      'TRANSACTION' => SuggestionMatchKind.transaction,
+      'FORECAST' => SuggestionMatchKind.forecast,
+      'INVOICE' => SuggestionMatchKind.invoice,
+      _ => null,
+    };
+    if (kind == null) return null;
+    final date = j['date'] as String?;
+    return SuggestionMatch(
+      kind: kind,
+      id: j['id'] as String,
+      description: j['description'] as String? ?? '',
+      amount: j['amount'] as int? ?? 0,
+      date: date == null || date.isEmpty ? null : parseDate(date),
+      status: j['status'] as String?,
+      reason: j['reason'] as String?,
+      confidence: (j['confidence'] as num?)?.toDouble(),
+      missing: j['missing'] as bool? ?? false,
+    );
+  }
+}
+
+/// Movimentação vista pelo banco (notificação lida no celular ou transação do Open Finance),
+/// interpretada pela IA e, se for o caso, vinculada a um lançamento futuro.
 class SuggestionItem {
   SuggestionItem({
     required this.id,
@@ -1192,10 +1253,18 @@ class SuggestionItem {
     this.confidence,
     this.transactionId,
     this.transactionDescription,
+    this.openFinance = false,
+    this.match,
   });
 
   final String id;
   final SuggestionStatus status;
+
+  /// Veio do Open Finance (não de uma notificação).
+  final bool openFinance;
+
+  /// Vínculo proposto pela IA (pendente) ou aprovado (processada).
+  final SuggestionMatch? match;
   final String? reason;
   final String app;
   final String? appName;
@@ -1247,6 +1316,8 @@ class SuggestionItem {
       confidence: (j['confidence'] as num?)?.toDouble(),
       transactionId: t == null ? null : t['id'] as String?,
       transactionDescription: t == null ? null : t['description'] as String?,
+      openFinance: j['source'] == 'OPEN_FINANCE',
+      match: SuggestionMatch.fromJson(j['match']),
     );
   }
 }

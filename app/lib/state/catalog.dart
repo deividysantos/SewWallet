@@ -27,7 +27,7 @@ class Catalog extends ChangeNotifier {
   bool loaded = false;
   String? error;
 
-  /// Filtro preferido de cada relatório (chave: cashflow, categories, forecasts, counterparts, dashboard).
+  /// Filtro preferido de cada relatório (chave: cashflow, cashflow_parallel, categories, forecasts, counterparts, dashboard).
   Map<String, Map<String, dynamic>> preferredFilters = {};
 
   /// Muda a cada recarga; quem depende de saldos recarrega junto.

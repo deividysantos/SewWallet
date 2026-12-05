@@ -27,6 +27,7 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: session),
+        ChangeNotifierProvider.value(value: session.offline),
         ChangeNotifierProvider.value(value: catalog),
         ChangeNotifierProvider.value(value: settings),
       ],

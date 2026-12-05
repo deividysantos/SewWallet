@@ -65,6 +65,8 @@ model User {
   tags          Tag[]
   budgets       Budget[]
   merchantAliases MerchantAlias[]
+  idempotencyKeys IdempotencyKey[]
+  openFinanceItems OpenFinanceItem[]
 }
 
 /// Nome escolhido pelo usuário para um estabelecimento que chega com nome estranho
@@ -115,34 +117,58 @@ model Budget {
   @@index([userId])
 }
 
-/// O que aconteceu com uma notificação de banco lida no celular.
+/// De onde veio a sugestão.
+enum SuggestionSource {
+  /// Notificação de banco lida no celular.
+  NOTIFICATION
+  /// Transação lida pelo Open Finance (Pluggy).
+  OPEN_FINANCE
+}
+
+/// O que a IA vinculou à sugestão (sempre passa pela aprovação do usuário).
+enum SuggestionMatchKind {
+  /// Lançamento existente: pendente (recebe baixa), já pago ou compra no cartão (só confirma).
+  TRANSACTION
+  /// Previsão aberta: ao aprovar, cria o lançamento real abatendo dela.
+  FORECAST
+  /// Fatura de cartão: ao aprovar, dá baixa no pagamento pendente ou cria o pagamento.
+  INVOICE
+  /// Sugestão pendente da outra origem (a mesma movimentação na notificação e no Open Finance).
+  SUGGESTION
+}
+
+/// O que aconteceu com uma sugestão (notificação de banco ou transação do Open Finance).
 enum SuggestionStatus {
-  /// Lançamento novo sugerido, esperando o usuário aceitar ou descartar.
+  /// Esperando o usuário aprovar (com ou sem vínculo) ou recusar.
   PENDING
-  /// O usuário aceitou (virou lançamento).
+  /// O usuário aprovou (virou lançamento ou deu baixa no vinculado).
   ACCEPTED
   /// O usuário descartou.
   DISMISSED
-  /// Já existia um lançamento pendente igual: foi marcado como pago.
+  /// (Antigo) Já existia um lançamento pendente igual: foi marcado como pago sozinho.
   AUTO_PAID
-  /// Já existia um lançamento igual e pago: nada a fazer.
+  /// (Antigo) Já existia um lançamento igual e pago: nada a fazer.
   ALREADY_EXISTS
+  /// A mesma movimentação já estava na outra origem; esta foi juntada lá.
+  DUPLICATE
   /// Não é movimentação (propaganda, fatura fechou, compra negada...).
   IGNORED
   /// A IA falhou ou não está configurada; dá para tentar de novo.
   ERROR
 }
 
-/// Notificação de banco lida no celular, interpretada pela IA e comparada com os lançamentos.
+/// Movimentação vista pelo banco (notificação no celular ou Open Finance), interpretada pela IA,
+/// vinculada pela IA a um lançamento futuro (se houver) e sempre aprovada pelo usuário.
 model Suggestion {
   id       String           @id @default(cuid())
   userId   String
   user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  source   SuggestionSource @default(NOTIFICATION)
   status   SuggestionStatus
   /// Motivo (ignorada) ou erro.
   reason   String?
 
-  /// Notificação como chegou.
+  /// Notificação como chegou. Open Finance: app = "pluggy", appName = banco, text = descrição.
   app      String
   appName  String?
   title    String?
@@ -164,6 +190,21 @@ model Suggestion {
   installments Int?
   confidence   Float?
 
+  /// Open Finance: id da transação na Pluggy (vai para Transaction.externalId ao aprovar).
+  externalId  String?
+  /// Open Finance: conta da Pluggy de onde veio (OpenFinanceAccount.id).
+  ofAccountId String?
+  /// Open Finance: transação como veio da Pluggy (para processar de novo).
+  raw         Json?
+
+  /// Vínculo proposto pela IA, esperando aprovação.
+  matchKind       SuggestionMatchKind?
+  matchId         String?
+  matchReason     String?
+  matchConfidence Float?
+  /// Como o lançamento vinculado estava antes da aprovação (para desfazer).
+  undoData        Json?
+
   /// Lançamento ligado: o que recebeu baixa, o que já existia, ou o criado ao aceitar.
   transactionId String?
 
@@ -172,6 +213,48 @@ model Suggestion {
 
   @@unique([userId, hash])
   @@index([userId, status])
+  @@index([userId, externalId])
+}
+
+/// Conexão de um banco na Pluggy (Open Finance). O item é criado na Pluggy (Meu Pluggy ou
+/// Pluggy Connect); aqui fica o id para ler as contas e as transações.
+model OpenFinanceItem {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Id do item na Pluggy.
+  itemId     String
+  /// Nome do banco (connector.name).
+  name       String
+  /// Situação do item na Pluggy (UPDATED, LOGIN_ERROR, OUTDATED...).
+  status     String?
+  lastSyncAt DateTime?
+  /// Último erro da sincronização.
+  lastError  String?
+  createdAt  DateTime  @default(now())
+
+  accounts OpenFinanceAccount[]
+
+  @@unique([userId, itemId])
+}
+
+/// Conta ou cartão da Pluggy, ligado a uma conta OU a um cartão do app. Sem ligação: não sincroniza.
+model OpenFinanceAccount {
+  id         String          @id @default(cuid())
+  itemId     String
+  item       OpenFinanceItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  /// Id da conta na Pluggy.
+  pluggyId   String          @unique
+  /// BANK ou CREDIT.
+  type       String
+  name       String
+  number     String?
+  accountId  String?
+  cardId     String?
+  /// Só transações a partir deste dia viram sugestão (não traz o histórico todo).
+  syncFrom   DateTime        @db.Date
+  lastSyncAt DateTime?
+  createdAt  DateTime        @default(now())
 }
 
 /// Filtro preferido de um relatório (ou do painel): abre sozinho ao entrar na tela.
@@ -305,6 +388,9 @@ model Transaction {
   amount      Int
   date        DateTime          @db.Date
   paidAt      DateTime?         @db.Date
+  /// Data original de um lançamento pago em outro dia (ele vai para o dia do pagamento).
+  /// Volta para ela se o lançamento for desmarcado.
+  scheduledDate DateTime?       @db.Date
   notes       String?
 
   categoryId String?
@@ -363,4 +449,19 @@ model Transaction {
   @@index([installmentGroupId])
   @@index([forecastId])
   @@index([userId, isForecast])
+}
+
+/// Resposta já dada a um POST com o cabeçalho Idempotency-Key: o app reenvia o que ficou na
+/// fila offline e, se a primeira tentativa chegou, recebe a mesma resposta em vez de duplicar.
+model IdempotencyKey {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String
+  status    Int
+  body      Json?
+  createdAt DateTime @default(now())
+
+  @@unique([userId, key])
+  @@index([createdAt])
 }

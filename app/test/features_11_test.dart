@@ -74,6 +74,38 @@ void main() {
     });
   });
 
+  group('editar sugestão: conta ou cartão', () {
+    testWidgets('veio como cartão, troca para conta e lança na conta', (tester) async {
+      final api = await pumpScreen(tester, const SuggestionsScreen());
+      await tapText(tester, 'Editar');
+      expect(find.byKey(const ValueKey('onCardSwitch')), findsOneWidget);
+      await tapText(tester, 'Conta');
+      await tapText(tester, 'Salvar');
+      final body = api.lastBody('POST', '/transactions');
+      expect(body['cardId'], isNull);
+      expect(body['accountId'], 'a1');
+      expect(body['amount'], 8740);
+      expect(api.calls('POST', '/suggestions/s1/accept'), hasLength(1));
+    });
+
+    testWidgets('veio como conta, troca para cartão e lança no cartão', (tester) async {
+      final fake = FakeApi();
+      fake.routes['GET /suggestions'] = (_) => {
+        'aiConfigured': true,
+        'items': [
+          {...FakeApi.suggestion, 'cardId': null, 'accountId': 'a1', 'channel': 'DEBIT'},
+        ],
+      };
+      final api = await pumpScreen(tester, const SuggestionsScreen(), api: fake);
+      await tapText(tester, 'Editar');
+      await tapText(tester, 'Cartão');
+      await tapText(tester, 'Salvar');
+      final body = api.lastBody('POST', '/transactions');
+      expect(body['cardId'], 'c1');
+      expect(body.containsKey('accountId'), isFalse);
+    });
+  });
+
   group('lembrar nome do estabelecimento', () {
     testWidgets('trocar o nome ao editar a sugestão pergunta e cria o vínculo', (tester) async {
       final api = await pumpScreen(tester, const SuggestionsScreen());

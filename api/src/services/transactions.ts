@@ -3,6 +3,7 @@ import type { CreditCard, Prisma, Transaction } from '@prisma/client';
 import { z } from 'zod';
 import { prisma, type Db } from '../db';
 import { addDays, addMonths, maxDate, toDate, type DateStr } from '../lib/dates';
+import { settleData, settleDates, settleState } from '../domain/settle';
 import { dateStr, HttpError, id, money } from '../lib/http';
 import {
   checkCanHaveCounterpart,
@@ -347,6 +348,10 @@ export async function updateTransaction(userId: string, txId: string, input: Upd
         status,
         paidAt:
           status === 'PAID' && !card ? (current.paidAt ?? toDate(minToday(date, today))) : null,
+        // Data original de quando foi pago em outro dia: perde o sentido se a data foi trocada à mão
+        // ou se voltou para pendente pelo formulário.
+        scheduledDate:
+          status === 'PAID' && date === current.date.toISOString().slice(0, 10) ? undefined : null,
         categoryId: merged.categoryId,
         accountId: merged.accountId,
         toAccountId: merged.toAccountId,
@@ -384,9 +389,11 @@ export async function setTransactionStatus(userId: string, txId: string, status:
   const current = await ownedTransaction(userId, txId);
   if (current.cardId) throw new HttpError(400, 'Compras no cartão são pagas pela fatura');
   if (current.isForecast) throw new HttpError(400, 'Previsão não é paga: lance o valor real abatendo dela');
+  // Pago em outro dia: vai para hoje (só esta ocorrência, nos fixos e parcelados).
+  const next = settleDates(settleState(current), status, today);
   return prisma.transaction.update({
     where: { id: txId },
-    data: { status, paidAt: status === 'PAID' ? toDate(today) : null },
+    data: { status, ...settleData(next) },
   });
 }
 

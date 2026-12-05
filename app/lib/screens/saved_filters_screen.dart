@@ -79,7 +79,7 @@ List<String> describeFilter(String report, Map<String, dynamic> p, Catalog catal
   final accounts = filterIds(p, 'accountIds');
   final cards = filterIds(p, 'cardIds');
   switch (report) {
-    case 'cashflow':
+    case 'cashflow' || 'cashflow_parallel':
       out.add(switch (filterString(p, 'gran')) {
         'day' => 'Por dia',
         'week' => 'Por semana',
@@ -124,7 +124,7 @@ List<String> describeFilter(String report, Map<String, dynamic> p, Catalog catal
     case 'dashboard':
       out.add(filterBool(p, 'counterparts') == false ? 'Sem contrapartidas' : 'Com contrapartidas');
   }
-  if (const {'cashflow', 'categories', 'dashboard'}.contains(report)) {
+  if (const {'cashflow', 'cashflow_parallel', 'categories', 'dashboard'}.contains(report)) {
     if (filterBool(p, 'forecasts') == false) out.add('Sem previsões');
   }
   if (accounts.isNotEmpty) out.add(names(accounts, (id) => catalog.account(id)?.name ?? 'conta', 'contas'));

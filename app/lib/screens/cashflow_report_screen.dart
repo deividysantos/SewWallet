@@ -22,11 +22,19 @@ enum _Gran { day, week, month }
 /// O intervalo exibido anda com as setas (‹ ›), como na tela de lançamentos:
 /// visão por dia = 1 mês, por semana = 13 semanas, por mês = 12 meses.
 /// Um intervalo personalizado fica dentro dos filtros.
+///
+/// Com [parallel], vira "Fluxos de caixa paralelos": um fluxo (e um gráfico) para
+/// cada conta selecionada, lado a lado, sem a tabela de períodos.
 class CashflowReportScreen extends StatefulWidget {
-  const CashflowReportScreen({super.key});
+  const CashflowReportScreen({super.key, this.parallel = false});
+
+  final bool parallel;
 
   static Future<void> open(BuildContext context) =>
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CashflowReportScreen()));
+
+  static Future<void> openParallel(BuildContext context) =>
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CashflowReportScreen(parallel: true)));
 
   @override
   State<CashflowReportScreen> createState() => _CashflowReportScreenState();
@@ -52,6 +60,9 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
   bool _filtersExpanded = false;
 
   CashflowReport? _report;
+
+  /// Modo paralelo: o fluxo de cada conta, na ordem do cadastro.
+  List<(Account, CashflowReport)>? _perAccount;
   bool _loading = true;
   String? _error;
 
@@ -69,7 +80,12 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
     _load();
   }
 
-  static const _reportKey = 'cashflow';
+  String get _reportKey => widget.parallel ? 'cashflow_parallel' : 'cashflow';
+
+  /// Contas do modo paralelo: as marcadas, ou (nenhuma marcada) todas as não arquivadas.
+  List<Account> get _parallelAccounts => _accountIds.isEmpty
+      ? _catalog.accounts.where((a) => !a.archived).toList()
+      : _catalog.accounts.where((a) => _accountIds.contains(a.id)).toList();
 
   Map<String, dynamic> _currentFilter() => {
     'gran': _gran.name,
@@ -216,8 +232,9 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
       _error = null;
     });
     final w = _window;
-    try {
-      final data = await context.read<Session>().api.get(
+    final api = context.read<Session>().api;
+    Future<CashflowReport> fetch(Iterable<String> accountIds) async {
+      final data = await api.get(
         '/reports/cashflow',
         query: {
           'granularity': _gran.name,
@@ -225,11 +242,27 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
           'basis': _projected ? 'projected' : 'realized',
           'from': apiDate(w.start),
           'to': apiDate(w.end),
-          if (_accountIds.isNotEmpty) 'accountIds': _accountIds.join(','),
+          if (accountIds.isNotEmpty) 'accountIds': accountIds.join(','),
           'forecasts': '$_forecasts',
         },
       );
-      if (mounted) setState(() => _report = CashflowReport.fromJson(data as Map<String, dynamic>));
+      return CashflowReport.fromJson(data as Map<String, dynamic>);
+    }
+
+    try {
+      if (widget.parallel) {
+        // Uma consulta por conta: transferências para outras contas contam como entrada/saída.
+        final accounts = _parallelAccounts;
+        final reports = await Future.wait([
+          for (final a in accounts) fetch([a.id]),
+        ]);
+        if (mounted) {
+          setState(() => _perAccount = [for (var i = 0; i < accounts.length; i++) (accounts[i], reports[i])]);
+        }
+      } else {
+        final report = await fetch(_accountIds);
+        if (mounted) setState(() => _report = report);
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
     } finally {
@@ -262,7 +295,15 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _AccountsSheet(accounts: _catalog.accounts, selected: _accountIds),
+      builder: (_) => _AccountsSheet(
+        accounts: _catalog.accounts,
+        selected: _accountIds,
+        hint: widget.parallel
+            ? 'Nenhuma marcada = todas as não arquivadas. Cada conta tem seu próprio fluxo; '
+                  'transferências para qualquer outra conta contam como entrada/saída.'
+            : 'Nenhuma marcada = todas. Transferências entre contas marcadas não contam como entrada/saída; '
+                  'para uma conta fora da seleção, contam.',
+      ),
     );
     if (picked == null) return;
     _set(() => _accountIds = picked);
@@ -522,10 +563,12 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
   @override
   Widget build(BuildContext context) {
     final report = _report;
+    final perAccount = _perAccount;
+    final hasData = widget.parallel ? perAccount != null : report != null;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Fluxo de caixa'),
+        title: Text(widget.parallel ? 'Fluxos paralelos' : 'Fluxo de caixa'),
         actions: [PreferredFilterButton(report: _reportKey, current: _currentFilter, apply: _applyFilter)],
       ),
       body: RefreshIndicator(
@@ -546,12 +589,20 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
                     )
                   : const SizedBox(width: double.infinity),
             ),
-            if (_error != null && report == null)
+            if (_error != null && !hasData)
               Padding(
                 padding: const EdgeInsets.only(top: 48),
                 child: ErrorView(message: _error!, onRetry: _load),
               )
-            else if (report != null) ...[
+            else if (widget.parallel && perAccount != null) ...[
+              if (perAccount.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 48),
+                  child: Center(child: Text('Nenhuma conta para mostrar')),
+                ),
+              for (final (account, r) in perAccount)
+                _AccountFlow(key: ValueKey('flow-${account.id}'), account: account, report: r, labelOf: _bucketLabel),
+            ] else if (report != null) ...[
               _Totals(report: report),
               if (report.buckets.length > 1) _BalanceChart(report: report, labelOf: _bucketLabel),
               _BucketTable(report: report, labelOf: _bucketLabel),
@@ -564,10 +615,11 @@ class _CashflowReportScreenState extends State<CashflowReportScreen> {
 }
 
 class _AccountsSheet extends StatefulWidget {
-  const _AccountsSheet({required this.accounts, required this.selected});
+  const _AccountsSheet({required this.accounts, required this.selected, required this.hint});
 
   final List<Account> accounts;
   final Set<String> selected;
+  final String hint;
 
   @override
   State<_AccountsSheet> createState() => _AccountsSheetState();
@@ -590,11 +642,7 @@ class _AccountsSheetState extends State<_AccountsSheet> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-            child: Text(
-              'Nenhuma marcada = todas. Transferências entre contas marcadas não contam como entrada/saída; '
-              'para uma conta fora da seleção, contam.',
-              style: theme.textTheme.bodySmall,
-            ),
+            child: Text(widget.hint, style: theme.textTheme.bodySmall),
           ),
           Flexible(
             child: ListView(
@@ -697,10 +745,23 @@ class _Totals extends StatelessWidget {
 }
 
 class _BalanceChart extends StatelessWidget {
-  const _BalanceChart({required this.report, required this.labelOf});
+  const _BalanceChart({
+    required this.report,
+    required this.labelOf,
+    this.title = 'Saldo no fim de cada período',
+    this.color,
+    this.padding = const EdgeInsets.fromLTRB(8, 8, 20, 8),
+  });
 
   final CashflowReport report;
   final String Function(CashflowBucket) labelOf;
+
+  /// Null = sem título.
+  final String? title;
+
+  /// Cor da linha (padrão: o destaque do tema).
+  final Color? color;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
@@ -714,16 +775,18 @@ class _BalanceChart extends StatelessWidget {
     final compact = NumberFormat.compactCurrency(locale: 'pt_BR', symbol: r'R$');
     final step = max(1, (buckets.length / 5).ceil());
     final labelStyle = theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant);
+    final lineColor = color ?? FinanceColors.of(context).accent;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 20, 8),
+      padding: padding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.only(left: 8, bottom: 8),
-            child: Text('Saldo no fim de cada período', style: theme.textTheme.titleSmall),
-          ),
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 8, bottom: 8),
+              child: Text(title!, style: theme.textTheme.titleSmall),
+            ),
           SizedBox(
             height: 200,
             child: LineChart(
@@ -785,18 +848,91 @@ class _BalanceChart extends StatelessWidget {
                 lineBarsData: [
                   LineChartBarData(
                     spots: [for (var i = 0; i < values.length; i++) FlSpot(i.toDouble(), values[i])],
-                    color: FinanceColors.of(context).accent,
+                    color: lineColor,
                     barWidth: 2.5,
                     dotData: FlDotData(show: buckets.length <= 16),
-                    belowBarData: BarAreaData(
-                      show: true,
-                      color: FinanceColors.of(context).accent.withValues(alpha: 0.12),
-                    ),
+                    belowBarData: BarAreaData(show: true, color: lineColor.withValues(alpha: 0.12)),
                   ),
                 ],
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Um cartão do modo paralelo: nome da conta, resumo do período e o gráfico do saldo.
+class _AccountFlow extends StatelessWidget {
+  const _AccountFlow({super.key, required this.account, required this.report, required this.labelOf});
+
+  final Account account;
+  final CashflowReport report;
+  final String Function(CashflowBucket) labelOf;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
+    final accountColor = hexColor(account.color) ?? theme.colorScheme.primary;
+    final muted = theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final strong = theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600);
+
+    Widget stat(String label, int value, {Color? color}) => Expanded(
+      child: Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: muted),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Amount(value, color: color, style: strong),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    // Transferências entram no resumo junto com entradas/saídas: para uma conta sozinha, elas mexem no saldo.
+    return StitchedCard(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(radius: 6, backgroundColor: accountColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  account.archived ? '${account.name} (arquivada)' : account.name,
+                  style: theme.textTheme.titleMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              stat('Saldo inicial', report.openingBalance),
+              stat('Entradas', report.income + report.transfersIn, color: colors.income),
+              stat('Saídas', report.expense + report.transfersOut, color: colors.expense),
+              stat('Saldo final', report.closingBalance),
+            ],
+          ),
+          if (report.buckets.length > 1)
+            _BalanceChart(
+              report: report,
+              labelOf: labelOf,
+              title: null,
+              color: accountColor,
+              padding: const EdgeInsets.fromLTRB(0, 16, 4, 0),
+            ),
         ],
       ),
     );

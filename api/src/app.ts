@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { Prisma } from '@prisma/client';
 import { requireAuth } from './lib/auth';
+import { idempotent } from './lib/idempotency';
 import { HttpError } from './lib/http';
 import { accountsRouter } from './routes/accounts';
 import { authRouter } from './routes/auth';
@@ -9,6 +10,7 @@ import { cardsRouter } from './routes/cards';
 import { categoriesRouter } from './routes/categories';
 import { invoicesRouter } from './routes/invoices';
 import { merchantsRouter } from './routes/merchants';
+import { openFinanceRouter } from './routes/openFinance';
 import { reportFiltersRouter } from './routes/reportFilters';
 import { reportsRouter } from './routes/reports';
 import { budgetsRouter } from './routes/budgets';
@@ -32,14 +34,15 @@ export function createApp() {
   app.use('/categories', requireAuth, categoriesRouter);
   app.use('/cards', requireAuth, cardsRouter);
   app.use('/invoices', requireAuth, invoicesRouter);
-  app.use('/transactions', requireAuth, transactionsRouter);
+  app.use('/transactions', requireAuth, idempotent, transactionsRouter);
   app.use('/reports', requireAuth, reportsRouter);
   app.use('/report-filters', requireAuth, reportFiltersRouter);
-  app.use('/suggestions', requireAuth, suggestionsRouter);
+  app.use('/suggestions', requireAuth, idempotent, suggestionsRouter);
   app.use('/tags', requireAuth, tagsRouter);
   app.use('/merchant-aliases', requireAuth, merchantsRouter);
   app.use('/budgets', requireAuth, budgetsRouter);
   app.use('/reminders', requireAuth, remindersRouter);
+  app.use('/open-finance', requireAuth, openFinanceRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Rota não encontrada' });

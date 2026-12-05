@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/api_client.dart';
+import 'offline.dart';
 
 /// Endereço padrão da API, definido na compilação (--dart-define=API_URL=...).
 const defaultApiUrl = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:3000');
@@ -24,13 +25,18 @@ class Session extends ChangeNotifier {
 
   bool get isLoggedIn => token != null;
 
-  ApiClient get api => ApiClient(baseUrl: serverUrl, token: token, onUnauthorized: logout, client: httpClient);
+  /// Leituras guardadas e fila do que foi lançado sem conexão.
+  final offline = OfflineStore();
+
+  ApiClient get api =>
+      ApiClient(baseUrl: serverUrl, token: token, onUnauthorized: logout, offline: offline, client: httpClient);
 
   Future<void> restore() async {
     final prefs = await SharedPreferences.getInstance();
     serverUrl = prefs.getString(_kServer) ?? defaultApiUrl;
     token = prefs.getString(_kToken);
     userName = prefs.getString(_kUserName);
+    await offline.restore();
   }
 
   Future<void> login({required String server, required String username, required String password}) async {
@@ -60,6 +66,7 @@ class Session extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kToken);
     await prefs.remove(_kUserName);
+    await offline.clearCache();
     notifyListeners();
   }
 }

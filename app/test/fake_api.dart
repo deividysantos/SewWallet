@@ -17,6 +17,9 @@ import 'package:sewwallet/util/format.dart';
 class FakeApi {
   final requests = <http.Request>[];
 
+  /// Simula servidor fora do ar / sem rede.
+  bool down = false;
+
   /// Resposta de GET /report-filters (filtros preferidos salvos).
   List<Map<String, dynamic>> preferred = [];
 
@@ -48,6 +51,7 @@ class FakeApi {
 
   late final http.Client client = MockClient((req) async {
     requests.add(req);
+    if (down) throw http.ClientException('sem rede');
     final key = '${req.method} ${req.url.path}';
     final handler = routes[key];
     if (handler == null) {
@@ -438,7 +442,11 @@ class FakeApi {
     'POST /suggestions/s1/dismiss': (_) => {...suggestion, 'status': 'DISMISSED'},
     'POST /suggestions/s1/confirm': (_) => {...suggestion, 'status': 'ACCEPTED'},
     'POST /suggestions/s1/undo': (_) => suggestion,
-    'POST /merchant-aliases': (req) => {'id': 'm1', ...jsonDecode(req.body) as Map<String, dynamic>, 'renamedSuggestions': 0},
+    'POST /merchant-aliases': (req) => {
+      'id': 'm1',
+      ...jsonDecode(req.body) as Map<String, dynamic>,
+      'renamedSuggestions': 0,
+    },
     'GET /merchant-aliases': (_) => [
       {'id': 'm1', 'rawName': 'PAG*JOSEDASILVA', 'name': 'Padaria do Zé'},
     ],
@@ -639,6 +647,9 @@ class FakeApi {
 }
 
 /// Monta [home] com tela de celular, sessão logada na API falsa e catálogo carregado.
+/// Sessão da última [pumpScreen] (para ver a fila offline nos testes).
+late Session lastSession;
+
 Future<FakeApi> pumpScreen(WidgetTester tester, Widget home, {FakeApi? api, AppSettings? settings}) async {
   SewFonts.enabled = false; // sem rede nos testes
   tester.view.physicalSize = const Size(400, 860);
@@ -657,7 +668,7 @@ Future<FakeApi> pumpScreen(WidgetTester tester, Widget home, {FakeApi? api, AppS
       _ => null,
     },
   );
-  final session = Session(httpClient: fake.client)
+  final session = lastSession = Session(httpClient: fake.client)
     ..token = 'token'
     ..serverUrl = 'http://api';
   final catalog = Catalog(session);
@@ -667,6 +678,7 @@ Future<FakeApi> pumpScreen(WidgetTester tester, Widget home, {FakeApi? api, AppS
     MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: session),
+        ChangeNotifierProvider.value(value: session.offline),
         ChangeNotifierProvider.value(value: catalog),
         ChangeNotifierProvider.value(value: settings ?? AppSettings()),
       ],

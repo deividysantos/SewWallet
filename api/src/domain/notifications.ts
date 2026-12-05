@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { addDays, isDateStr, toDate, type DateStr } from '../lib/dates';
+import { isDateStr, type DateStr } from '../lib/dates';
 
 /** Notificação de banco como o celular envia. */
 export interface BankNotification {
@@ -158,76 +158,3 @@ export function localDate(iso: string, timeZone = process.env.APP_TZ || 'America
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
 
-/** Lançamento real considerado na comparação. */
-export interface MatchTx {
-  id: string;
-  type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
-  status: 'PENDING' | 'PAID';
-  amount: number;
-  date: DateStr;
-  accountId: string | null;
-  cardId: string | null;
-}
-
-export type MatchResult =
-  | { action: 'pay'; txId: string }
-  | { action: 'exists'; txId: string }
-  | { action: 'suggest'; reason?: string };
-
-/** Até quantos dias antes/depois um pendente em conta pode ser o mesmo (conta paga antes ou depois do vencimento). */
-export const PENDING_WINDOW_DAYS = 10;
-
-const daysBetween = (a: DateStr, b: DateStr) => Math.round(Math.abs(toDate(a).getTime() - toDate(b).getTime()) / 86_400_000);
-
-/**
- * Procura o lançamento que a notificação descreve (mesmo tipo e valor exato).
- * - Cartão: mesma compra até 1 dia de diferença → já existe (compra no cartão já nasce paga).
- * - Conta: pendente no mesmo dia (±1) → dar baixa; pago no mesmo dia → já existe;
- *   senão, pendente até 10 dias de distância (o mais perto) → dar baixa.
- * - Dois candidatos igualmente perto: não escolhe sozinho, vira sugestão.
- * `linked` = lançamentos já ligados a outra notificação (dois cafés iguais no mesmo dia não batem no mesmo).
- */
-export function matchNotification(p: ParsedNotification, txs: MatchTx[], linked: Set<string>): MatchResult {
-  if (!p.isTransaction || !p.amount || !p.type || !p.date) return { action: 'suggest' };
-  const date = p.date;
-  const same = txs.filter((t) => !linked.has(t.id) && t.type === p.type && t.amount === p.amount);
-  const onCard = p.channel === 'CARD' || !!p.cardId;
-
-  const closest = (list: MatchTx[]): MatchResult | MatchTx => {
-    const sorted = [...list].sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date));
-    if (sorted.length > 1 && daysBetween(sorted[0].date, date) === daysBetween(sorted[1].date, date)) {
-      return { action: 'suggest', reason: 'Mais de um lançamento igual; escolha manualmente' };
-    }
-    return sorted[0];
-  };
-
-  if (onCard) {
-    const list = same.filter((t) => t.cardId && (!p.cardId || t.cardId === p.cardId) && daysBetween(t.date, date) <= 1);
-    if (list.length === 0) return { action: 'suggest' };
-    const hit = closest(list);
-    return 'action' in hit ? hit : { action: 'exists', txId: hit.id };
-  }
-
-  const inAccount = same.filter((t) => !t.cardId && (!p.accountId || t.accountId === p.accountId));
-  const near = inAccount.filter((t) => daysBetween(t.date, date) <= 1);
-  const nearPending = near.filter((t) => t.status === 'PENDING');
-  if (nearPending.length) {
-    const hit = closest(nearPending);
-    return 'action' in hit ? hit : { action: 'pay', txId: hit.id };
-  }
-  const nearPaid = near.filter((t) => t.status === 'PAID');
-  if (nearPaid.length) {
-    // Já está pago: tanto faz qual dos iguais, nada vai ser alterado.
-    const first = [...nearPaid].sort((a, b) => daysBetween(a.date, date) - daysBetween(b.date, date))[0];
-    return { action: 'exists', txId: first.id };
-  }
-
-  const window = inAccount.filter(
-    (t) => t.status === 'PENDING' && t.date >= addDays(date, -PENDING_WINDOW_DAYS) && t.date <= addDays(date, PENDING_WINDOW_DAYS),
-  );
-  if (window.length) {
-    const hit = closest(window);
-    return 'action' in hit ? hit : { action: 'pay', txId: hit.id };
-  }
-  return { action: 'suggest' };
-}

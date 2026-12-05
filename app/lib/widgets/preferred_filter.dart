@@ -9,6 +9,7 @@ import 'common.dart';
 const reportFilterTitles = {
   'dashboard': 'Início (painel do mês)',
   'cashflow': 'Fluxo de caixa',
+  'cashflow_parallel': 'Fluxos de caixa paralelos',
   'categories': 'Por categoria',
   'forecasts': 'Previsões',
   'counterparts': 'Contrapartidas',
