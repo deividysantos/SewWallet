@@ -57,7 +57,8 @@ class PendingOp {
 
   static String _newId() {
     final r = Random.secure();
-    return 'off-${DateTime.now().microsecondsSinceEpoch}-${r.nextInt(1 << 32).toRadixString(36)}';
+    // Avoid `1 << 32`: on web (JS) bit shifts are 32-bit, so it evaluates to 0 and nextInt throws.
+    return 'off-${DateTime.now().microsecondsSinceEpoch}-${r.nextInt(0x7FFFFFFF).toRadixString(36)}';
   }
 
   Map<String, dynamic> toJson() => {
