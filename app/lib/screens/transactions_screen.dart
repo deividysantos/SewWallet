@@ -795,13 +795,23 @@ class _SummaryCard extends StatelessWidget {
             child: Text('Saldo das contas no fim do mês', style: muted?.copyWith(fontStyle: FontStyle.italic)),
           ),
           if (next != null) ...[
-            const SizedBox(height: 2),
+            const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
-              child: Text(
-                'Fim do mês seguinte (previsto): ${money(next!.closing.projected)} com o saldo deste mês · '
-                '${money(next!.closing.projected - next!.opening.projected)} só no período',
-                style: muted?.copyWith(fontSize: 10),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 2,
+                children: [
+                  _Tag(
+                    'Fim do mês seguinte: ${money(next!.closing.projected)} previsto',
+                    icon: Icons.insights_outlined,
+                    color: theme.colorScheme.tertiary,
+                  ),
+                  _Tag(
+                    '${money(next!.closing.projected - next!.opening.projected)} só no período',
+                    color: theme.colorScheme.tertiary,
+                  ),
+                ],
               ),
             ),
           ],
