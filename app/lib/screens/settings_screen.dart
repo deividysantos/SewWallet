@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../state/app_updater.dart';
 import '../state/device_features.dart';
 import '../state/settings.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/stitch.dart';
 import 'budgets_screen.dart';
 import 'categories_screen.dart';
@@ -130,6 +132,19 @@ class SettingsScreen extends StatelessWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => ReminderSettingsScreen.open(context),
             ),
+          if (AppUpdater.supported) ...[
+            const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Stitch(indent: 16, endIndent: 16)),
+            section('Aplicativo'),
+            FutureBuilder<AppVersion?>(
+              future: AppUpdater.installed(),
+              builder: (context, snap) => ListTile(
+                leading: const Icon(Icons.system_update_alt),
+                title: const Text('Buscar atualização'),
+                subtitle: Text(snap.data == null ? 'Confere no servidor se há versão nova' : 'Versão instalada: ${snap.data}'),
+                onTap: () => checkForAppUpdate(context),
+              ),
+            ),
+          ],
           const SizedBox(height: 40),
           const Center(child: SewMark(size: 22)),
           const SizedBox(height: 6),

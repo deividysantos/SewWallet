@@ -44,10 +44,14 @@ services:
       PLUGGY_CLIENT_ID: ${PLUGGY_CLIENT_ID:-}
       PLUGGY_CLIENT_SECRET: ${PLUGGY_CLIENT_SECRET:-}
       OPEN_FINANCE_SYNC_MINUTES: ${OPEN_FINANCE_SYNC_MINUTES:-60}
+      RELEASES_DIR: /releases
       TZ: America/Sao_Paulo
       PORT: "3000"
     ports:
       - "3001:3000"
+    volumes:
+      # APKs gerados (docker compose ... run --rm apk): o app baixa a versão mais nova daqui.
+      - ./releases:/releases:ro
     depends_on:
       db:
         condition: service_healthy

@@ -5,6 +5,7 @@ import { requireAuth } from './lib/auth';
 import { idempotent } from './lib/idempotency';
 import { HttpError } from './lib/http';
 import { accountsRouter } from './routes/accounts';
+import { appUpdateRouter } from './routes/appUpdate';
 import { authRouter } from './routes/auth';
 import { cardsRouter } from './routes/cards';
 import { categoriesRouter } from './routes/categories';
@@ -29,6 +30,8 @@ export function createApp() {
     res.json({ ok: true });
   });
 
+  // Atualização do app sem loja (sem login: o APK não tem segredo).
+  app.use('/app', appUpdateRouter);
   app.use('/auth', authRouter);
   app.use('/accounts', requireAuth, accountsRouter);
   app.use('/categories', requireAuth, categoriesRouter);

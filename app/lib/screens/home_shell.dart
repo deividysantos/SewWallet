@@ -9,6 +9,7 @@ import '../state/device_features.dart';
 import '../state/notification_reader.dart';
 import '../state/offline.dart';
 import '../state/session.dart';
+import '../widgets/app_update_dialog.dart';
 import '../widgets/offline_bar.dart';
 import '../widgets/stitch.dart';
 import 'accounts_screen.dart';
@@ -57,6 +58,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final a = await DeviceFeatures.takeLaunchAction();
       if (a != null) _handleAction(a);
+      // Versão nova no servidor: avisa com um botão "Atualizar" (só no Android).
+      if (mounted) checkForAppUpdate(context, quiet: true);
     });
   }
 
