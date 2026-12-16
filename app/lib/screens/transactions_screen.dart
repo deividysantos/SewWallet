@@ -29,6 +29,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   TransactionsPage? _page;
   TransactionsPage? _nextPage;
+  int _loadSeq = 0;
   Set<String> _accountFilter = {};
   Set<String> _tagFilter = {};
   bool _includeCards = true;
@@ -237,6 +238,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   void _onCatalog() {
     if (_catalog.revision == _seenRevision) return;
     _seenRevision = _catalog.revision;
+    _clearCache();
     _load();
   }
 
@@ -248,54 +250,129 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  // Cache em memória dos meses já vistos (por filtros + mês): voltar para um
+  // mês recém-visitado é instantâneo. Qualquer mudança nos dados limpa tudo.
+  final _cache = <String, ({DateTime at, TransactionsPage page})>{};
+  final _inflight = <String, Future<TransactionsPage>>{};
+  int _cacheGen = 0;
+  static const _cacheTtl = Duration(minutes: 5);
+  static const _cacheMax = 14;
+
+  String _key(DateTime m) {
+    final acc = _accountFilter.toList()..sort();
+    final tags = _tagFilter.toList()..sort();
+    return '${acc.join(',')}|${tags.join(',')}|$_includeCards|${_cardDateView.name}|$_includeForecasts|${m.year}-${m.month}';
+  }
+
+  TransactionsPage? _cached(DateTime m) {
+    final key = _key(m);
+    final e = _cache[key];
+    if (e == null) return null;
+    if (DateTime.now().difference(e.at) > _cacheTtl) {
+      _cache.remove(key);
+      return null;
+    }
+    return e.page;
+  }
+
+  void _clearCache() {
+    _cache.clear();
+    _inflight.clear();
+    _cacheGen++;
+  }
+
+  /// Busca um mês (do cache, de uma busca já em andamento ou da API).
+  Future<TransactionsPage> _fetchMonth(DateTime m) {
+    final hit = _cached(m);
+    if (hit != null) return Future.value(hit);
+    final key = _key(m);
+    final running = _inflight[key];
+    if (running != null) return running;
+    final gen = _cacheGen;
     final api = context.read<Session>().api;
+    final f = api
+        .get(
+          '/transactions',
+          query: {
+            'from': apiDate(DateTime(m.year, m.month, 1)),
+            'to': apiDate(DateTime(m.year, m.month + 1, 0)),
+            'accountIds': _accountFilter.join(','),
+            'tagIds': _tagFilter.join(','),
+            'includeCards': '$_includeCards',
+            'cardDate': _cardDateView.name,
+            'forecasts': '$_includeForecasts',
+          },
+        )
+        .then((d) {
+          final p = TransactionsPage.fromJson(d as Map<String, dynamic>);
+          if (gen == _cacheGen) {
+            _cache[key] = (at: DateTime.now(), page: p);
+            while (_cache.length > _cacheMax) {
+              _cache.remove(_cache.keys.first);
+            }
+          }
+          return p;
+        })
+        .whenComplete(() {
+          if (gen == _cacheGen) _inflight.remove(key);
+        });
+    _inflight[key] = f;
+    return f;
+  }
+
+  /// Em segundo plano, deixa o mês seguinte (que também alimenta o detalhe do
+  /// totalizador) e o anterior prontos. Falhas são ignoradas.
+  Future<void> _prefetchAround(DateTime m, int seq) async {
+    final next = DateTime(m.year, m.month + 1);
+    for (final t in [next, DateTime(m.year, m.month - 1)]) {
+      if (!mounted || seq != _loadSeq) return;
+      try {
+        final p = await _fetchMonth(t);
+        if (!mounted || seq != _loadSeq) return;
+        if (t == next) setState(() => _nextPage = p);
+      } catch (_) {}
+    }
+  }
+
+  void _showPage(DateTime month, TransactionsPage page) {
+    setState(() {
+      _page = page;
+      _nextPage = _cached(DateTime(month.year, month.month + 1));
+      _error = null;
+      _loading = false;
+    });
+    if (_scrollToToday) {
+      _scrollToToday = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToToday());
+    }
+  }
+
+  Future<void> _load() async {
+    final seq = ++_loadSeq;
+    final month = _month;
+    final hit = _cached(month);
+    if (hit != null) {
+      _showPage(month, hit);
+      _prefetchAround(month, seq);
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final from = DateTime(_month.year, _month.month, 1);
-      final to = DateTime(_month.year, _month.month + 1, 0);
-      Future<dynamic> fetch(DateTime f, DateTime t) => api.get(
-        '/transactions',
-        query: {
-          'from': apiDate(f),
-          'to': apiDate(t),
-          'accountIds': _accountFilter.join(','),
-          'tagIds': _tagFilter.join(','),
-          'includeCards': '$_includeCards',
-          'cardDate': _cardDateView.name,
-          'forecasts': '$_includeForecasts',
-        },
-      );
-      final nextFrom = DateTime(_month.year, _month.month + 1, 1);
-      final nextTo = DateTime(_month.year, _month.month + 2, 0);
-      // O mês seguinte é só um detalhe: se falhar, o resto da tela segue normal.
-      final nextFuture = fetch(nextFrom, nextTo).then<TransactionsPage?>(
-        (d) => TransactionsPage.fromJson(d as Map<String, dynamic>),
-        onError: (_) => null,
-      );
-      final data = await fetch(from, to);
-      final next = await nextFuture;
-      if (!mounted) return;
-      setState(() {
-        _page = TransactionsPage.fromJson(data as Map<String, dynamic>);
-        _nextPage = next;
-      });
-      if (_scrollToToday) {
-        _scrollToToday = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToToday());
-      }
+      final page = await _fetchMonth(month);
+      if (!mounted || seq != _loadSeq) return;
+      _showPage(month, page);
+      _prefetchAround(month, seq);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
+      setState(() => _loading = false);
       if (_page == null) {
         setState(() => _error = e.toString());
       } else {
         _snack(e.toString());
       }
-    } finally {
-      if (mounted) setState(() => _loading = false);
     }
   }
 
