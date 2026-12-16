@@ -28,6 +28,7 @@ class TransactionsScreen extends StatefulWidget {
 class _TransactionsScreenState extends State<TransactionsScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   TransactionsPage? _page;
+  TransactionsPage? _nextPage;
   Set<String> _accountFilter = {};
   Set<String> _tagFilter = {};
   bool _includeCards = true;
@@ -256,11 +257,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     try {
       final from = DateTime(_month.year, _month.month, 1);
       final to = DateTime(_month.year, _month.month + 1, 0);
-      final data = await api.get(
+      Future<dynamic> fetch(DateTime f, DateTime t) => api.get(
         '/transactions',
         query: {
-          'from': apiDate(from),
-          'to': apiDate(to),
+          'from': apiDate(f),
+          'to': apiDate(t),
           'accountIds': _accountFilter.join(','),
           'tagIds': _tagFilter.join(','),
           'includeCards': '$_includeCards',
@@ -268,8 +269,20 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           'forecasts': '$_includeForecasts',
         },
       );
+      final nextFrom = DateTime(_month.year, _month.month + 1, 1);
+      final nextTo = DateTime(_month.year, _month.month + 2, 0);
+      // O mês seguinte é só um detalhe: se falhar, o resto da tela segue normal.
+      final nextFuture = fetch(nextFrom, nextTo).then<TransactionsPage?>(
+        (d) => TransactionsPage.fromJson(d as Map<String, dynamic>),
+        onError: (_) => null,
+      );
+      final data = await fetch(from, to);
+      final next = await nextFuture;
       if (!mounted) return;
-      setState(() => _page = TransactionsPage.fromJson(data as Map<String, dynamic>));
+      setState(() {
+        _page = TransactionsPage.fromJson(data as Map<String, dynamic>);
+        _nextPage = next;
+      });
       if (_scrollToToday) {
         _scrollToToday = false;
         WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToToday());
@@ -557,7 +570,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                   ],
                 ),
               ),
-            _SummaryCard(page: page),
+            _SummaryCard(page: page, next: _nextPage),
             const PendingSection(),
             if (page.days.every((d) => d.items.isEmpty))
               Padding(
@@ -650,9 +663,10 @@ class _MonthSwitcher extends StatelessWidget {
 }
 
 class _SummaryCard extends StatelessWidget {
-  const _SummaryCard({required this.page});
+  const _SummaryCard({required this.page, this.next});
 
   final TransactionsPage page;
+  final TransactionsPage? next;
 
   @override
   Widget build(BuildContext context) {
@@ -703,6 +717,17 @@ class _SummaryCard extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: Text('Saldo das contas no fim do mês', style: muted?.copyWith(fontStyle: FontStyle.italic)),
           ),
+          if (next != null) ...[
+            const SizedBox(height: 2),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Fim do mês seguinte (previsto): ${money(next!.closing.projected)} com o saldo deste mês · '
+                '${money(next!.closing.projected - next!.opening.projected)} só no período',
+                style: muted?.copyWith(fontSize: 10),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           const Stitch(),
           const SizedBox(height: 14),
