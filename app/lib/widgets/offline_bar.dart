@@ -15,6 +15,13 @@ Future<void> syncNow(BuildContext context, {bool retryFailed = false, bool quiet
   final messenger = quiet ? null : ScaffoldMessenger.maybeOf(context);
   final offline = session.offline;
   final before = offline.queue.length;
+  final wasOffline = !offline.online;
+  // Sem conexão: testa de verdade o servidor (se responder, o app volta a ficar online sozinho).
+  if (wasOffline) {
+    try {
+      await session.api.get('/health');
+    } catch (_) {}
+  }
   final sent = await offline.sync(session.api, retryFailed: retryFailed);
   if (sent > 0) await catalog.refresh();
   if (quiet || messenger == null) return;
@@ -22,7 +29,9 @@ Future<void> syncNow(BuildContext context, {bool retryFailed = false, bool quiet
   final msg = sent > 0
       ? (left == 0 ? 'Tudo enviado ($sent)' : '$sent enviado(s); $left ainda na fila')
       : before == 0
-      ? 'Nada para enviar'
+      ? (offline.online
+            ? (wasOffline ? 'Conectado de novo ao servidor' : 'Conectado ao servidor · nada para enviar')
+            : 'Sem conexão com o servidor. Confira o Tailscale e a internet do celular')
       : offline.online
       ? 'O servidor recusou: confira os itens marcados'
       : 'Ainda sem conexão: tenta de novo sozinho';
