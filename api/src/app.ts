@@ -9,6 +9,7 @@ import { appUpdateRouter } from './routes/appUpdate';
 import { authRouter } from './routes/auth';
 import { cardsRouter } from './routes/cards';
 import { categoriesRouter } from './routes/categories';
+import { investmentsRouter } from './routes/investments';
 import { invoicesRouter } from './routes/invoices';
 import { merchantsRouter } from './routes/merchants';
 import { openFinanceRouter } from './routes/openFinance';
@@ -46,6 +47,7 @@ export function createApp() {
   app.use('/budgets', requireAuth, budgetsRouter);
   app.use('/reminders', requireAuth, remindersRouter);
   app.use('/open-finance', requireAuth, openFinanceRouter);
+  app.use('/investments', requireAuth, investmentsRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Rota não encontrada' });

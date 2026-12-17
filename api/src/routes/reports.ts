@@ -21,11 +21,13 @@ import {
   categoryAmount,
   monthlyHistory,
   reportDate,
-  type CategoryTx,
 } from '../domain/categories';
 import { budgetHistory, buildBudgetSummary } from '../domain/budgets';
+import { buildCommitments } from '../domain/commitments';
+import { categoryTxs } from '../services/categoryTxs';
 import { forecastsParam, refreshLedger } from '../services/forecasts';
-import { initialBalanceOf, ledgerView, loadLedger, type Ledger, type TxView } from '../services/ledger';
+import { initialBalanceOf, ledgerView, loadLedger, type TxView } from '../services/ledger';
+import { monthSummary } from '../services/monthSummary';
 import { makeDto } from './transactions';
 
 export const reportsRouter = Router();
@@ -67,22 +69,6 @@ function categoryWindow(q: { from?: DateStr; to?: DateStr }, t: DateStr): [DateS
   const to = q.to ?? endOfMonth(from);
   if (from > to) throw new HttpError(400, '"from" depois de "to"');
   return [from, to];
-}
-
-function categoryTxs(ledger: Ledger, txs: TxView[]): CategoryTx[] {
-  const dueById = new Map(ledger.invoices.map((i) => [i.id, i.dueDate]));
-  return txs.map((t) => ({
-    isForecast: t.isForecast,
-    id: t.id,
-    type: t.type,
-    status: t.status,
-    amount: t.amount,
-    date: t.date,
-    cardId: t.cardId,
-    categoryId: t.categoryId,
-    paysInvoiceId: t.paysInvoiceId,
-    invoiceDueDate: t.invoiceId ? (dueById.get(t.invoiceId) ?? null) : null,
-  }));
 }
 
 /**
@@ -411,6 +397,41 @@ reportsRouter.get('/budgets', async (req, res) => {
       history: history.map((h) => ({ month: h.month, total: h.byCategory[i.categoryId] ?? 0 })),
     })),
   });
+});
+
+const commitmentsQuery = z.object({
+  /** Quantos meses mostrar, a partir do mês atual. */
+  months: z.coerce.number().int().min(1).max(12).default(6),
+});
+
+/**
+ * Compromissos já assumidos: parcelas que faltam (compras parceladas) e despesas fixas,
+ * mês a mês. Compra no cartão pesa no vencimento da fatura.
+ */
+reportsRouter.get('/commitments', async (req, res) => {
+  const q = parse(commitmentsQuery, req.query);
+  const t = today();
+  // Os fixos são gerados até 12 meses à frente.
+  await refreshLedger(req.userId, t, endOfMonth(addMonths(t, q.months)));
+  const ledger = await loadLedger(req.userId, t);
+  const cardById = new Map(ledger.cards.map((c) => [c.id, c.name]));
+  const report = buildCommitments({ txs: ledger.txs, invoices: ledger.invoices, today: t, months: q.months });
+  res.json({
+    today: t,
+    ...report,
+    installments: report.installments.map((g) => ({ ...g, cardName: g.cardId ? (cardById.get(g.cardId) ?? null) : null })),
+    fixed: report.fixed.map((f) => ({ ...f, cardName: f.cardId ? (cardById.get(f.cardId) ?? null) : null })),
+  });
+});
+
+/**
+ * Resumo do mês escrito pela IA (o que mudou, o que merece atenção e uma sugestão), a partir
+ * dos mesmos números do painel Início. Chama a IA a cada pedido.
+ */
+reportsRouter.post('/summary', async (req, res) => {
+  const body = parse(z.object({ month: dateStr.optional() }), req.body ?? {});
+  const t = today();
+  res.json(await monthSummary(req.userId, body.month ?? t, t));
 });
 
 const tagReportQuery = z.object({

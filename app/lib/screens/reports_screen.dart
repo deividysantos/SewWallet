@@ -5,8 +5,11 @@ import '../widgets/common.dart';
 import 'budget_report_screen.dart';
 import 'cashflow_report_screen.dart';
 import 'category_report_screen.dart';
+import 'commitments_screen.dart';
 import 'counterpart_report_screen.dart';
 import 'forecast_report_screen.dart';
+import 'investments_screen.dart';
+import 'month_summary_screen.dart';
 import 'saved_filters_screen.dart';
 import 'tag_report_screen.dart';
 
@@ -22,6 +25,24 @@ class _ReportEntry {
 
 /// Novos relatórios entram nesta lista.
 final _reports = <_ReportEntry>[
+  _ReportEntry(
+    title: 'Resumo do mês (IA)',
+    description: 'A IA conta o que mudou no mês, o que merece atenção e dá uma sugestão',
+    icon: Icons.auto_awesome_outlined,
+    open: MonthSummaryScreen.open,
+  ),
+  _ReportEntry(
+    title: 'Investimentos',
+    description: 'Sua carteira lida pelo Open Finance: valor atual, aplicado e cada ativo',
+    icon: Icons.trending_up,
+    open: InvestmentsScreen.open,
+  ),
+  _ReportEntry(
+    title: 'Compromissos',
+    description: 'Parcelas que faltam e despesas fixas, mês a mês, antes de assumir mais uma',
+    icon: Icons.event_repeat_outlined,
+    open: CommitmentsScreen.open,
+  ),
   _ReportEntry(
     title: 'Orçamentos',
     description: 'Orçado × gasto por categoria no mês, o ritmo até hoje e os últimos meses',

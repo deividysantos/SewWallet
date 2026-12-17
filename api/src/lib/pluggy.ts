@@ -107,6 +107,67 @@ export async function listAccounts(itemId: string): Promise<PluggyAccount[]> {
   }
 }
 
+/** Investimento como a Pluggy entrega (valores em reais, datas ISO). Cada instituição preenche o que tem. */
+export interface PluggyInvestment {
+  id: string;
+  name?: string | null;
+  code?: string | null;
+  type?: string | null;
+  subtype?: string | null;
+  issuer?: string | null;
+  quantity?: number | null;
+  /** Preço unitário (ou da cota) na data de referência. */
+  value?: number | null;
+  /** Valor bruto atual. */
+  amount?: number | null;
+  /** Saldo líquido. */
+  balance?: number | null;
+  /** Valor investido. */
+  amountOriginal?: number | null;
+  amountWithdrawal?: number | null;
+  date?: string | null;
+  dueDate?: string | null;
+  rate?: number | null;
+  rateType?: string | null;
+  fixedAnnualRate?: number | null;
+  status?: string | null;
+}
+
+/** Movimentação de um investimento (compra, venda, resgate...). */
+export interface PluggyInvestmentTransaction {
+  id?: string;
+  type?: string | null;
+  movementType?: string | null;
+  description?: string | null;
+  quantity?: number | null;
+  value?: number | null;
+  amount?: number | null;
+  date?: string | null;
+  tradeDate?: string | null;
+}
+
+/** Investimentos do item (todas as páginas). */
+export async function listInvestments(itemId: string): Promise<PluggyInvestment[]> {
+  const out: PluggyInvestment[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const r = (await authed('GET', `/investments?itemId=${encodeURIComponent(itemId)}&pageSize=500&page=${page}`)) as {
+      results?: PluggyInvestment[];
+      totalPages?: number;
+    };
+    out.push(...(r.results ?? []));
+    if (!r.totalPages || page >= r.totalPages) break;
+  }
+  return out;
+}
+
+/** Movimentações de um investimento (as mais recentes primeiro, até 500). */
+export async function listInvestmentTransactions(investmentId: string): Promise<PluggyInvestmentTransaction[]> {
+  const r = (await authed('GET', `/investments/${encodeURIComponent(investmentId)}/transactions?pageSize=500`)) as {
+    results?: PluggyInvestmentTransaction[];
+  };
+  return r.results ?? [];
+}
+
 /** Transações da conta a partir de `dateFrom` (AAAA-MM-DD), todas as páginas (cursor). */
 export async function listTransactions(accountId: string, dateFrom: string): Promise<PluggyTransaction[]> {
   const out: PluggyTransaction[] = [];

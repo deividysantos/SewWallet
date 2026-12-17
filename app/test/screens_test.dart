@@ -681,6 +681,8 @@ void main() {
 
     testWidgets('relatórios: lista o de contrapartidas', (tester) async {
       await pumpScreen(tester, const ReportsScreen());
+      // A lista é longa: o item pode estar abaixo da dobra.
+      await tester.scrollUntilVisible(find.text('Contrapartidas'), 200);
       expect(find.text('Contrapartidas'), findsOneWidget);
     });
   });

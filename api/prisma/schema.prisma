@@ -67,6 +67,7 @@ model User {
   merchantAliases MerchantAlias[]
   idempotencyKeys IdempotencyKey[]
   openFinanceItems OpenFinanceItem[]
+  investments      Investment[]
 }
 
 /// Nome escolhido pelo usuário para um estabelecimento que chega com nome estranho
@@ -233,9 +234,53 @@ model OpenFinanceItem {
   lastError  String?
   createdAt  DateTime  @default(now())
 
-  accounts OpenFinanceAccount[]
+  accounts    OpenFinanceAccount[]
+  investments Investment[]
 
   @@unique([userId, itemId])
+}
+
+/// Posição de investimento lida pela Pluggy (só leitura: o app mostra o que o banco/corretora informa).
+/// Valores em centavos.
+model Investment {
+  id       String          @id @default(cuid())
+  userId   String
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId   String
+  item     OpenFinanceItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  /// Id do investimento na Pluggy.
+  pluggyId String          @unique
+  name     String
+  /// Ticker (ações) ou CNPJ (fundos).
+  code     String?
+  /// FIXED_INCOME, SECURITY, MUTUAL_FUND, EQUITY, ETF, COE.
+  type     String
+  subtype  String?
+  issuer   String?
+  quantity Float?
+  /// Preço unitário (ou da cota) em centavos, com casas decimais.
+  unitValue Float?
+  /// Valor bruto atual.
+  amount   Int?
+  /// Saldo líquido.
+  balance  Int?
+  /// Valor investido (nem toda instituição informa).
+  invested Int?
+  withdrawable Int?
+  /// Data de referência do valor.
+  refDate  DateTime?       @db.Date
+  dueDate  DateTime?       @db.Date
+  rate     Float?
+  rateType String?
+  fixedAnnualRate Float?
+  status   String?
+  /// Sumiu da Pluggy ou foi resgatado por completo.
+  closed   Boolean         @default(false)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@index([userId, closed])
+  @@index([itemId])
 }
 
 /// Conta ou cartão da Pluggy, ligado a uma conta OU a um cartão do app. Sem ligação: não sincroniza.

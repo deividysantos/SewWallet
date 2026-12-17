@@ -41,8 +41,9 @@ class ApiClient {
 
   Future<dynamic> get(String path, {Map<String, String?>? query}) => _send('GET', path, query: query);
 
-  Future<dynamic> post(String path, [Object? body, String? idempotencyKey]) =>
-      _send('POST', path, body: body ?? {}, idempotencyKey: idempotencyKey);
+  /// [timeout]: para chamadas que demoram de propósito (a IA escrevendo, leitura na Pluggy).
+  Future<dynamic> post(String path, [Object? body, String? idempotencyKey, Duration? timeout]) =>
+      _send('POST', path, body: body ?? {}, idempotencyKey: idempotencyKey, timeout: timeout);
 
   Future<dynamic> put(String path, Object body, {Map<String, String?>? query}) =>
       _send('PUT', path, body: body, query: query);
@@ -73,6 +74,7 @@ class ApiClient {
     Map<String, String?>? query,
     Object? body,
     String? idempotencyKey,
+    Duration? timeout,
   }) async {
     final uri = _uri(path, query);
     final request = http.Request(method, uri);
@@ -90,7 +92,7 @@ class ApiClient {
     final http.Response response;
     try {
       response = await http.Response.fromStream(
-        await _client.send(request).timeout(hasCache ? _cachedTimeout : _timeout),
+        await _client.send(request).timeout(hasCache ? _cachedTimeout : (timeout ?? _timeout)),
       );
     } catch (e) {
       offline?.markOffline();
