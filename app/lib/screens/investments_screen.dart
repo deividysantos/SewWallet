@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -125,6 +126,8 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
         padding: const EdgeInsets.only(bottom: 32),
         children: [
           _SummaryCard(portfolio: p),
+          if (p.groups.length > 1) _AllocationCard(portfolio: p),
+          _MaturitiesCard(items: p.items),
           for (final g in p.groups) ..._groupSection(p, g),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
@@ -145,11 +148,14 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
   List<Widget> _groupSection(Portfolio p, InvestmentGroupTotal g) {
     final theme = Theme.of(context);
     final share = p.current > 0 ? g.current / p.current * 100 : 0;
+    final color = groupColor(context, g.group);
     return [
       Padding(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 4),
+        padding: const EdgeInsets.fromLTRB(20, 24, 20, 4),
         child: Row(
           children: [
+            Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+            const SizedBox(width: 8),
             Expanded(
               child: Text(
                 '${g.label.toUpperCase()} · ${_pct.format(share)}%',
@@ -164,8 +170,230 @@ class _InvestmentsScreenState extends State<InvestmentsScreen> {
           ],
         ),
       ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: LinearProgressIndicator(
+            value: (share / 100).clamp(0.0, 1.0).toDouble(),
+            minHeight: 3,
+            color: color,
+            backgroundColor: theme.colorScheme.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
+      ),
       for (final i in p.items.where((i) => i.group == g.group)) _InvestmentTile(item: i),
     ];
+  }
+}
+
+/// Cor de cada grupo (gráfico, legenda e cabeçalhos), com tons que funcionam no claro e no escuro.
+Color groupColor(BuildContext context, String group) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  return switch (group) {
+    'FIXED_INCOME' => dark ? SewPalette.petroleoClaro : SewPalette.petroleo,
+    'TREASURY' => dark ? SewPalette.musgoClaro : SewPalette.musgo,
+    'STOCK' => dark ? SewPalette.cobreClaro : SewPalette.cobre,
+    'FII' => dark ? SewPalette.mostardaClara : SewPalette.mostarda,
+    'ETF' => dark ? SewPalette.tijoloClaro : SewPalette.tijolo,
+    'FUND' => Theme.of(context).colorScheme.tertiary,
+    'PENSION' => Theme.of(context).colorScheme.primary,
+    _ => dark ? SewPalette.gizEscuroForte : SewPalette.gizForte,
+  };
+}
+
+/// Divisão da carteira por grupo: rosca (toque numa fatia para destacar) e legenda.
+class _AllocationCard extends StatefulWidget {
+  const _AllocationCard({required this.portfolio});
+
+  final Portfolio portfolio;
+
+  @override
+  State<_AllocationCard> createState() => _AllocationCardState();
+}
+
+class _AllocationCardState extends State<_AllocationCard> {
+  int? _touched;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final p = widget.portfolio;
+    final groups = p.groups.where((g) => g.current > 0).toList();
+    if (groups.length < 2) return const SizedBox.shrink();
+    final focus = _touched != null && _touched! < groups.length ? groups[_touched!] : null;
+    final muted = theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+
+    String share(InvestmentGroupTotal g) => '${_pct.format(p.current > 0 ? g.current / p.current * 100 : 0)}%';
+
+    return StitchedCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'ONDE ESTÁ O DINHEIRO',
+            style: muted?.copyWith(letterSpacing: 1.1, fontWeight: FontWeight.w600),
+          ),
+          SizedBox(
+            height: 190,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                PieChart(
+                  PieChartData(
+                    startDegreeOffset: -90,
+                    sectionsSpace: 2,
+                    centerSpaceRadius: 56,
+                    pieTouchData: PieTouchData(
+                      touchCallback: (event, response) {
+                        if (event is! FlTapUpEvent) return;
+                        final i = response?.touchedSection?.touchedSectionIndex;
+                        setState(() => _touched = i == null || i < 0 || i == _touched ? null : i);
+                      },
+                    ),
+                    sections: [
+                      for (var i = 0; i < groups.length; i++)
+                        PieChartSectionData(
+                          value: groups[i].current.toDouble(),
+                          color: groupColor(context, groups[i].group),
+                          radius: _touched == i ? 34 : 26,
+                          showTitle: false,
+                        ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 100,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        focus?.label ?? '${groups.length} grupos',
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: muted,
+                      ),
+                      if (focus != null) ...[
+                        FittedBox(
+                          child: Text(
+                            share(focus),
+                            style: SewFonts.mono(theme.textTheme.titleMedium).copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        FittedBox(child: Amount(focus.current, style: theme.textTheme.labelSmall)),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          for (var i = 0; i < groups.length; i++)
+            InkWell(
+              onTap: () => setState(() => _touched = _touched == i ? null : i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(color: groupColor(context, groups[i].group), shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(groups[i].label, style: theme.textTheme.bodySmall)),
+                    Text(share(groups[i]), style: muted),
+                    const SizedBox(width: 10),
+                    Amount(groups[i].current, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Renda fixa e fundos que vencem nos próximos 12 meses (o dinheiro que volta para a conta).
+class _MaturitiesCard extends StatelessWidget {
+  const _MaturitiesCard({required this.items});
+
+  final List<Investment> items;
+
+  static String _when(int days) {
+    if (days < 0) return 'venceu';
+    if (days == 0) return 'vence hoje';
+    if (days == 1) return 'amanhã';
+    if (days < 60) return 'em $days dias';
+    return 'em ${(days / 30).round()} meses';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final upcoming =
+        items.where((i) {
+            final d = i.daysToDue(now);
+            return d != null && d <= 365;
+          }).toList()
+          ..sort((a, b) => a.dueDate!.compareTo(b.dueDate!));
+    if (upcoming.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
+    final muted = theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final shown = upcoming.take(5).toList();
+    final total = upcoming.fold<int>(0, (s, i) => s + i.current);
+
+    return StitchedCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'VENCIMENTOS NOS PRÓXIMOS 12 MESES',
+                  style: muted?.copyWith(letterSpacing: 1.1, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Icon(Icons.event_outlined, size: 16, color: colors.accent),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final i in shown)
+            InkWell(
+              onTap: () =>
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => InvestmentDetailScreen(item: i))),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(i.name, style: theme.textTheme.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          Text('${_full.format(i.dueDate!)} · ${_when(i.daysToDue(now)!)}', style: muted),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Amount(i.current, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ),
+          if (upcoming.length > shown.length)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('e mais ${upcoming.length - shown.length} · total ${money(total)}', style: muted),
+            ),
+        ],
+      ),
+    );
   }
 }
 
@@ -278,6 +506,14 @@ class _InvestmentTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Amount(item.current, style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                if (item.gain != null)
+                  Text(
+                    '${item.gain! >= 0 ? '+' : '−'}${money(item.gain!.abs())}'
+                    '${item.gainRatio == null ? '' : ' (${_pct.format(item.gainRatio! * 100)}%)'}',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: item.gain! >= 0 ? FinanceColors.of(context).income : FinanceColors.of(context).expense,
+                    ),
+                  ),
                 if (item.hasQuote)
                   Text(
                     '${_qty.format(item.quantity)} × ${unitPrice(item.unitValue!)}',

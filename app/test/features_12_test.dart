@@ -17,7 +17,7 @@ void main() {
   });
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  Map<String, dynamic> inv(String id, String name, String group, int current, {int? invested, String? code}) => {
+  Map<String, dynamic> inv(String id, String name, String group, int current, {int? invested, String? code, String? due}) => {
     'id': id,
     'name': name,
     'code': code,
@@ -34,7 +34,7 @@ void main() {
     'invested': invested,
     'withdrawable': null,
     'refDate': '2026-12-15',
-    'dueDate': group == 'STOCK' ? null : '2028-05-10',
+    'dueDate': due,
     'rateLabel': group == 'STOCK' ? null : '110% do CDI',
     'status': 'ACTIVE',
     'updatedAt': '2026-12-16T12:00:00.000Z',
@@ -61,7 +61,14 @@ void main() {
   testWidgets('investimentos: totais, grupos, cotação e detalhe com movimentações', (tester) async {
     final fake = FakeApi();
     final items = [
-      inv('i1', 'CDB Banco X', 'FIXED_INCOME', 300000, invested: 280000),
+      inv(
+        'i1',
+        'CDB Banco X',
+        'FIXED_INCOME',
+        300000,
+        invested: 280000,
+        due: DateTime.now().add(const Duration(days: 40)).toIso8601String().substring(0, 10),
+      ),
       inv('i2', 'ITAUSA PN', 'STOCK', 102900, invested: 100000, code: 'ITSA4'),
     ];
     fake.routes['GET /investments'] = (_) => portfolio(items);
@@ -78,9 +85,16 @@ void main() {
     expect(find.textContaining('4.029,00'), findsWidgets);
     expect(find.text('RENDA FIXA · 74,5%'), findsOneWidget);
     expect(find.textContaining('110% do CDI'), findsOneWidget);
+    expect(find.text('ONDE ESTÁ O DINHEIRO'), findsOneWidget, reason: 'gráfico por grupo');
+    expect(find.text('2 grupos'), findsOneWidget);
+    expect(find.text('VENCIMENTOS NOS PRÓXIMOS 12 MESES'), findsOneWidget);
+    expect(find.textContaining('em 40 dias'), findsOneWidget);
+    expect(find.textContaining('+R\$'), findsWidgets, reason: 'diferença sobre o aplicado: total e cada ativo');
+    await tester.scrollUntilVisible(find.text('ITAUSA PN'), 200);
     expect(find.textContaining('100 × R\$'), findsOneWidget, reason: 'ações mostram quantidade × preço');
-    expect(find.textContaining('+R\$'), findsOneWidget, reason: 'diferença sobre o aplicado');
 
+    await tester.ensureVisible(find.text('ITAUSA PN'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('ITAUSA PN'));
     await tester.pumpAndSettle();
     expect(find.text('Compra'), findsOneWidget);

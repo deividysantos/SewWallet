@@ -112,6 +112,16 @@ class Investment {
 
   /// Quanto rendeu sobre o aplicado (null se a instituição não informa o aplicado).
   int? get gain => invested == null ? null : current - invested!;
+
+  /// Rendimento sobre o aplicado (0,05 = 5%); null sem aplicado.
+  double? get gainRatio => invested == null || invested! <= 0 ? null : (current - invested!) / invested!;
+
+  /// Dias até o vencimento (negativo = já venceu); null sem vencimento.
+  int? daysToDue(DateTime today) {
+    final d = dueDate;
+    if (d == null) return null;
+    return DateTime(d.year, d.month, d.day).difference(DateTime(today.year, today.month, today.day)).inDays;
+  }
 }
 
 class Portfolio {
